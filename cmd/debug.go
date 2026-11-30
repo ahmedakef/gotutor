@@ -49,12 +49,19 @@ func debug(cmd *cobra.Command, args []string) error {
 	logger.Info().Dur("duration", time.Since(buildStart)).Msg("binary built")
 	defer gobuild.Remove(binaryPath)
 
+	opts, err := traceOptions(cmd, binaryPath)
+	if err != nil {
+		return err
+	}
+	if err := setProgramEnv(opts.Tracer); err != nil {
+		return err
+	}
 	client, err := dlv.RunServerAndGetClient(binaryPath, sourcePath, dlv.GetBuildFlags(), debugger.ExecutingGeneratedFile)
 	if err != nil {
 		return fmt.Errorf("runServerAndGetClient: %w", err)
 	}
 
-	err = getAndWriteSteps(ctx, client, logger)
+	err = getAndWriteSteps(ctx, client, logger, opts)
 	if err != nil {
 		logger.Error().Err(err).Msg("getAndWriteSteps")
 		return nil

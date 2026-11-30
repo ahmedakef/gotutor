@@ -30,13 +30,19 @@ func connect(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to get address flag: %w", err)
 	}
 
+	// the program runs on the server: its binary isn't here to be read, and it's already running
+	// with the server's environment
+	opts, err := traceOptions(cmd, "")
+	if err != nil {
+		return err
+	}
 	client, err := dlv.Connect(addr)
 	if err != nil {
 		logger.Error().Err(err).Msg("failed to connect to server")
 		return nil
 	}
 
-	err = getAndWriteSteps(ctx, client, logger)
+	err = getAndWriteSteps(ctx, client, logger, opts)
 	if err != nil {
 		logger.Error().Err(err).Msg("getAndWriteSteps")
 		return nil
