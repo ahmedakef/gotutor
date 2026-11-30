@@ -19,6 +19,10 @@ import (
 const _maxGoroutines = 100
 
 var errNoMain = errors.New("main function not found")
+
+// ErrStepLimit is returned when the program runs for more steps than the limit given to ExecutionSteps
+var ErrStepLimit = errors.New("step limit reached")
+
 var defaultLoadConfig = api.LoadConfig{
 	FollowPointers:     true,
 	MaxVariableRecurse: 2,
@@ -44,31 +48,49 @@ func NewSerializer(client *gateway.Debug, logger zerolog.Logger) *Serializer {
 	}
 }
 
+// ExecutionSteps runs the program and records a step each time it moves to a new line of the
+// user's code. When the trace stops early, at the step limit or on an error, the response still
+// has the steps recorded so far and the program's output, StopReason says why it stopped, and
+// the error is returned too.
 func (v *Serializer) ExecutionSteps(ctx context.Context, limit int) (ExecutionResponse, error) {
 	start := time.Now()
+	steps, err := v.stepThroughMain(ctx, limit)
+	resp := ExecutionResponse{
+		Steps:      steps,
+		Duration:   time.Since(start).String(),
+		StopReason: stopReason(err, limit),
+	}
+	if outputErr := readOutput(&resp); outputErr != nil {
+		return resp, errors.Join(err, outputErr)
+	}
+	return resp, err
+}
+
+// stepThroughMain follows the main goroutine with Step, Next and StepOut, see goToNextLine
+func (v *Serializer) stepThroughMain(ctx context.Context, limit int) ([]Step, error) {
 	stepsSoFar := 0
 	err := v.initMainBreakPoint(ctx)
 	if err != nil {
-		return ExecutionResponse{}, err
+		return nil, err
 	}
 	debugState, err := v.client.Continue(ctx)
 	if err != nil {
-		return ExecutionResponse{}, fmt.Errorf("main goroutine: continue")
+		return nil, fmt.Errorf("main goroutine: continue: %w", err)
 	}
 
 	if debugState.Exited {
-		return ExecutionResponse{}, nil
+		return nil, nil
 	}
 
 	var allSteps []Step
 	for ctx.Err() == nil {
 		stepsSoFar++
 		if stepsSoFar >= limit {
-			return ExecutionResponse{Steps: allSteps, Duration: time.Since(start).String()}, fmt.Errorf("%d limit reached", limit)
+			return allSteps, fmt.Errorf("%w: %d", ErrStepLimit, limit)
 		}
 		step, exited, err := v.goToNextLine(ctx, debugState.SelectedGoroutine)
 		if err != nil {
-			return ExecutionResponse{Steps: allSteps}, err
+			return allSteps, err
 		}
 		if step.isValid() {
 			allSteps = append(allSteps, step)
@@ -77,22 +99,36 @@ func (v *Serializer) ExecutionSteps(ctx context.Context, limit int) (ExecutionRe
 			break
 		}
 	}
+	return allSteps, ctx.Err()
+}
+
+// readOutput fills in what the program wrote to stdout and stderr
+func readOutput(resp *ExecutionResponse) error {
 	stdout, err := os.ReadFile("output/stdout.log")
 	if err != nil {
-		return ExecutionResponse{}, fmt.Errorf("read stdout: %w", err)
+		return fmt.Errorf("read stdout: %w", err)
 	}
 	stderr, err := os.ReadFile("output/stderr.log")
 	if err != nil {
-		return ExecutionResponse{}, fmt.Errorf("read stderr: %w", err)
+		return fmt.Errorf("read stderr: %w", err)
 	}
-	return ExecutionResponse{
-		Steps:       allSteps,
-		Duration:    time.Since(start).String(),
-		StdOut:      string(stdout),
-		StdErr:      string(stderr),
-		StdOutBytes: stdout,
-		StdErrBytes: stderr,
-	}, nil
+	resp.StdOut = string(stdout)
+	resp.StdErr = string(stderr)
+	resp.StdOutBytes = stdout
+	resp.StdErrBytes = stderr
+	return nil
+}
+
+// stopReason explains to the user why the trace stopped before the program finished
+func stopReason(err error, limit int) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, ErrStepLimit):
+		return fmt.Sprintf("The program ran past gotutor's limit of %d steps, so only its beginning is shown.", limit)
+	default:
+		return fmt.Sprintf("gotutor hit an error while tracing, so only the steps before it are shown: %v", err)
+	}
 }
 
 func (v *Serializer) initMainBreakPoint(ctx context.Context) error {

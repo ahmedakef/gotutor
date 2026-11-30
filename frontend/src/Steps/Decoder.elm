@@ -10,17 +10,24 @@ type alias ExecutionResponse =
     , duration : String
     , stdout : String
     , stderr : String
+    , stopReason : Maybe String -- why the trace stopped before the program finished, e.g. the step limit
     }
 
+
+emptyExecutionResponse : ExecutionResponse
+emptyExecutionResponse =
+    { steps = [], duration = "", stdout = "", stderr = "", stopReason = Nothing }
 
 
 executionResponseDecoder : Decoder ExecutionResponse
 executionResponseDecoder =
-    map4 ExecutionResponse
-        (field "steps" stepsDecoder)
+    map5 ExecutionResponse
+        -- a program without any step has "steps": null
+        (field "steps" (nullable stepsDecoder |> map (Maybe.withDefault [])))
         (field "duration" string)
         (field "stdout" string)
         (field "stderr" string)
+        (maybe (field "stopReason" string))
 
 
 type alias FmtResponse =

@@ -21,7 +21,7 @@ init route savedCode =
             ( Loading, getSharedCode id )
 
         ( _, Just code ) ->
-            ( Success (StepsState Edit { steps = [], duration = "", stdout = "", stderr = "" } 0 code Nothing (Scroll 0 0) Nothing Nothing Nothing { showOnlyExportedFields = True, showMemoryAddresses = False }), Cmd.none )
+            ( Success (StepsState Edit emptyExecutionResponse 0 code Nothing (Scroll 0 0) Nothing Nothing Nothing { showOnlyExportedFields = True, showMemoryAddresses = False }), Cmd.none )
 
         _ ->
             -- the steps are fetched once the source code arrives: if they arrived first, the
@@ -335,7 +335,7 @@ update msg state env =
                             case successState.mode of
                                 WaitingSteps ->
                                     -- waiting after clicking visualize
-                                    ( Success { successState | mode = Edit, executionResponse = { steps = [], duration = "", stdout = "", stderr = "" }, position = 0, errorMessage = Just err, programError = Just err }, Cmd.none )
+                                    ( Success { successState | mode = Edit, executionResponse = emptyExecutionResponse, position = 0, errorMessage = Just err, programError = Just err }, Cmd.none )
 
                                 _ ->
                                     ( Success { successState | mode = Edit, errorMessage = Just ("Error while getting execution steps: " ++ err) }, Cmd.none )
@@ -390,7 +390,7 @@ update msg state env =
                     ( Success { successState | scroll = scroll }, Cmd.none )
 
                 Visualize ->
-                    ( Success { successState | mode = WaitingSteps, executionResponse = { steps = [], duration = "", stdout = "", stderr = "" }, position = 0 }, getSteps successState.sourceCode env )
+                    ( Success { successState | mode = WaitingSteps, executionResponse = emptyExecutionResponse, position = 0 }, getSteps successState.sourceCode env )
 
                 Next ->
                     goToPosition successState (successState.position + 1)
@@ -436,7 +436,7 @@ update msg state env =
                 GotSourceCode sourceCodeResult ->
                     case sourceCodeResult of
                         Ok sourceCode ->
-                            ( Success (StepsState View { steps = [], duration = "", stdout = "", stderr = "" } 0 sourceCode Nothing (Scroll 0 0) Nothing Nothing Nothing { showOnlyExportedFields = True, showMemoryAddresses = False }), getInitSteps )
+                            ( Success (StepsState View emptyExecutionResponse 0 sourceCode Nothing (Scroll 0 0) Nothing Nothing Nothing { showOnlyExportedFields = True, showMemoryAddresses = False }), getInitSteps )
 
                         Err err ->
                             ( Failure ("Error while reading program source code: " ++ HttpHelper.errorToString err), Cmd.none )
@@ -444,7 +444,7 @@ update msg state env =
                 GotSharedCode sharedCodeResult ->
                     case sharedCodeResult of
                         Ok sharedCode ->
-                            ( Success (StepsState WaitingSteps { steps = [], duration = "", stdout = "", stderr = "" } 0 sharedCode Nothing (Scroll 0 0) Nothing Nothing Nothing { showOnlyExportedFields = True, showMemoryAddresses = False }), getSteps sharedCode env )
+                            ( Success (StepsState WaitingSteps emptyExecutionResponse 0 sharedCode Nothing (Scroll 0 0) Nothing Nothing Nothing { showOnlyExportedFields = True, showMemoryAddresses = False }), getSteps sharedCode env )
 
                         Err err ->
                             ( Failure ("Error while loading shared source code: " ++ HttpHelper.errorToString err), Cmd.none )

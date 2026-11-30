@@ -28,7 +28,11 @@ func getAndWriteSteps(ctx context.Context, client *gateway.Debug, logger zerolog
 	traceStart := time.Now()
 	steps, err := serializer.ExecutionSteps(ctx, _stepsLimit)
 	if err != nil {
-		return fmt.Errorf("failed to get execution steps: %w", err)
+		if len(steps.Steps) == 0 {
+			return fmt.Errorf("failed to get execution steps: %w", err)
+		}
+		// the steps recorded so far are still worth showing, steps.StopReason tells the user why it stopped
+		logger.Warn().Err(err).Msg("trace stopped early")
 	}
 	logger.Info().Dur("duration", time.Since(traceStart)).Int("steps", len(steps.Steps)).Msg("execution traced")
 	// make sure the output directory exists
