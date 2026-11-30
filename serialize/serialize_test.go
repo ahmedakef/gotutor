@@ -3,6 +3,7 @@ package serialize_test
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -72,4 +73,64 @@ func TestExecutionStepsOnlyContainsUserCode(t *testing.T) {
 	if !sawWorker {
 		t.Error("want the worker goroutines to be listed")
 	}
+}
+
+func TestExecutionStepsTracesFilesNotNamedMainDotGo(t *testing.T) {
+	resp, err := traceProgram(t, "prog.go", `package main
+
+import "fmt"
+
+func main() {
+	x := 1
+	fmt.Println(x)
+}
+`)
+	if err != nil {
+		t.Fatalf("execution steps: %v", err)
+	}
+	want := []int{6, 7, 8}
+	if got := stepLines(resp.Steps); !slices.Equal(got, want) {
+		t.Errorf("want lines %v, got %v", want, got)
+	}
+}
+
+// traceProgram writes source to a file called fileName in a temporary directory, then builds and traces it
+func traceProgram(t *testing.T, fileName, source string) (serialize.ExecutionResponse, error) {
+	t.Helper()
+	sourcePath := filepath.Join(t.TempDir(), fileName)
+	if err := os.WriteFile(sourcePath, []byte(source), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// the debugger writes the program output to output/ in the working directory
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("output", 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	binaryPath, err := dlv.Build(sourcePath, "")
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	t.Cleanup(func() { gobuild.Remove(binaryPath) })
+
+	client, err := dlv.RunServerAndGetClient(binaryPath, sourcePath, dlv.GetBuildFlags(), debugger.ExecutingGeneratedFile)
+	if err != nil {
+		t.Fatalf("run server: %v", err)
+	}
+	t.Cleanup(func() { _ = client.Detach(true) })
+
+	return serialize.NewSerializer(client, zerolog.Nop()).ExecutionSteps(t.Context(), 1000)
+}
+
+// stepLines returns the line each step shows, the top user frame of its first goroutine
+func stepLines(steps []serialize.Step) []int {
+	lines := make([]int, 0, len(steps))
+	for _, step := range steps {
+		line := 0
+		if frames := step.GoroutinesData[0].Stacktrace; len(frames) > 0 {
+			line = frames[0].Line
+		}
+		lines = append(lines, line)
+	}
+	return lines
 }
