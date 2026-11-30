@@ -20,12 +20,12 @@ func NewDebug(client *rpc2.RPCClient) *Debug {
 
 func (d *Debug) ListLocalVariables(ctx context.Context, scope api.EvalScope, cfg api.LoadConfig) ([]api.Variable, error) {
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 	d.getToken()
 	defer d.releaseToken()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 
 	return d.client.ListLocalVariables(scope, cfg)
@@ -33,12 +33,12 @@ func (d *Debug) ListLocalVariables(ctx context.Context, scope api.EvalScope, cfg
 
 func (d *Debug) ListFunctionArgs(ctx context.Context, scope api.EvalScope, cfg api.LoadConfig) ([]api.Variable, error) {
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 	d.getToken()
 	defer d.releaseToken()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 
 	return d.client.ListFunctionArgs(scope, cfg)
@@ -46,12 +46,12 @@ func (d *Debug) ListFunctionArgs(ctx context.Context, scope api.EvalScope, cfg a
 
 func (d *Debug) ListPackageVariables(ctx context.Context, filter string, cfg api.LoadConfig) ([]api.Variable, error) {
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 	d.getToken()
 	defer d.releaseToken()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 
 	return d.client.ListPackageVariables(filter, cfg)
@@ -59,12 +59,12 @@ func (d *Debug) ListPackageVariables(ctx context.Context, filter string, cfg api
 
 func (d *Debug) EvalVariable(ctx context.Context, scope api.EvalScope, expr string, cfg api.LoadConfig) (*api.Variable, error) {
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 	d.getToken()
 	defer d.releaseToken()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 
 	return d.client.EvalVariable(scope, expr, cfg)
@@ -72,12 +72,12 @@ func (d *Debug) EvalVariable(ctx context.Context, scope api.EvalScope, expr stri
 
 func (d *Debug) CreateBreakpoint(ctx context.Context, breakPoint *api.Breakpoint) (*api.Breakpoint, error) {
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 	d.getToken()
 	defer d.releaseToken()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 
 	return d.client.CreateBreakpoint(breakPoint)
@@ -85,12 +85,12 @@ func (d *Debug) CreateBreakpoint(ctx context.Context, breakPoint *api.Breakpoint
 
 func (d *Debug) ClearBreakpointByName(ctx context.Context, name string) (*api.Breakpoint, error) {
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 	d.getToken()
 	defer d.releaseToken()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 
 	return d.client.ClearBreakpointByName(name)
@@ -98,12 +98,12 @@ func (d *Debug) ClearBreakpointByName(ctx context.Context, name string) (*api.Br
 
 func (d *Debug) Stacktrace(ctx context.Context, goroutineId int64, depth int, opts api.StacktraceOptions, cfg *api.LoadConfig) ([]api.Stackframe, error) {
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 	d.getToken()
 	defer d.releaseToken()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 
 	return d.client.Stacktrace(goroutineId, depth, opts, cfg)
@@ -111,17 +111,17 @@ func (d *Debug) Stacktrace(ctx context.Context, goroutineId int64, depth int, op
 
 func (d *Debug) Continue(ctx context.Context) (*api.DebuggerState, error) {
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 	d.getToken()
 	defer d.releaseToken()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 
 	select {
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	case debugState := <-d.client.Continue():
 		return debugState, nil
 	}
@@ -129,51 +129,54 @@ func (d *Debug) Continue(ctx context.Context) (*api.DebuggerState, error) {
 
 func (d *Debug) Next(ctx context.Context) (*api.DebuggerState, error) {
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 	d.getToken()
 	defer d.releaseToken()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 
-	return d.client.Next()
+	state, err := d.client.Next()
+	return afterRun(ctx, state, err)
 }
 
 func (d *Debug) Step(ctx context.Context) (*api.DebuggerState, error) {
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 	d.getToken()
 	defer d.releaseToken()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 
-	return d.client.Step()
+	state, err := d.client.Step()
+	return afterRun(ctx, state, err)
 }
 
 func (d *Debug) StepOut(ctx context.Context) (*api.DebuggerState, error) {
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 	d.getToken()
 	defer d.releaseToken()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 
-	return d.client.StepOut()
+	state, err := d.client.StepOut()
+	return afterRun(ctx, state, err)
 }
 
 func (d *Debug) ListGoroutines(ctx context.Context, start, count int) ([]*api.Goroutine, int, error) {
 	if ctx.Err() != nil {
-		return nil, 0, ctx.Err()
+		return nil, 0, context.Cause(ctx)
 	}
 	d.getToken()
 	defer d.releaseToken()
 	if ctx.Err() != nil {
-		return nil, 0, ctx.Err()
+		return nil, 0, context.Cause(ctx)
 	}
 
 	return d.client.ListGoroutines(start, count)
@@ -181,12 +184,12 @@ func (d *Debug) ListGoroutines(ctx context.Context, start, count int) ([]*api.Go
 
 func (d *Debug) ListGoroutinesWithFilter(ctx context.Context, start, count int, filters []api.ListGoroutinesFilter) ([]*api.Goroutine, error) {
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 	d.getToken()
 	defer d.releaseToken()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 
 	goroutines, _, _, _, err := d.client.ListGoroutinesWithFilter(start, count, filters, nil, nil)
@@ -195,12 +198,12 @@ func (d *Debug) ListGoroutinesWithFilter(ctx context.Context, start, count int, 
 
 func (d *Debug) SwitchGoroutine(ctx context.Context, goroutineID int64) (*api.DebuggerState, error) {
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 	d.getToken()
 	defer d.releaseToken()
 	if ctx.Err() != nil {
-		return nil, ctx.Err()
+		return nil, context.Cause(ctx)
 	}
 
 	return d.client.SwitchGoroutine(goroutineID)
@@ -208,27 +211,20 @@ func (d *Debug) SwitchGoroutine(ctx context.Context, goroutineID int64) (*api.De
 
 func (d *Debug) TraceDirectory(ctx context.Context) (string, error) {
 	if ctx.Err() != nil {
-		return "", ctx.Err()
+		return "", context.Cause(ctx)
 	}
 	d.getToken()
 	defer d.releaseToken()
 	if ctx.Err() != nil {
-		return "", ctx.Err()
+		return "", context.Cause(ctx)
 	}
 
 	return d.client.TraceDirectory()
 }
 
-func (d *Debug) Halt(ctx context.Context) (*api.DebuggerState, error) {
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-	d.getToken()
-	defer d.releaseToken()
-	if ctx.Err() != nil {
-		return nil, ctx.Err()
-	}
-
+// Halt stops the running program. Unlike the other methods it doesn't take the token or look at a
+// context: it interrupts a Continue, Step or Next, which hold the token until the program stops.
+func (d *Debug) Halt() (*api.DebuggerState, error) {
 	return d.client.Halt()
 }
 
@@ -245,4 +241,14 @@ func (d *Debug) getToken() {
 
 func (d *Debug) releaseToken() {
 	<-d.semaphore
+}
+
+// afterRun is for the commands that run the program until it stops: if ctx was cancelled meanwhile,
+// the program was most likely halted because of it (e.g. at the time limit), so the state isn't
+// where the command was going and the cancellation is returned instead.
+func afterRun(ctx context.Context, state *api.DebuggerState, err error) (*api.DebuggerState, error) {
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
+	}
+	return state, err
 }
