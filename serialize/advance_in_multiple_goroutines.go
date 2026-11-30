@@ -60,7 +60,7 @@ func (v *Serializer) goToNextLineConsideringJumpingFromOtherGoroutine(ctx contex
 		return Step{}, false, nil
 	}
 
-	if isInMainDotGo(debugState.SelectedGoroutine.CurrentLoc.File) {
+	if v.isUserFile(debugState.SelectedGoroutine.CurrentLoc.File) {
 		debugState, err = v.client.Step(ctx)
 		if err != nil {
 			return Step{}, true, fmt.Errorf("goroutine: %d, Step: %w", goroutine.ID, err)
@@ -80,7 +80,7 @@ func (v *Serializer) goToNextLineConsideringJumpingFromOtherGoroutine(ctx contex
 		return Step{}, false, nil
 	}
 
-	if !isInMainDotGo(debugState.SelectedGoroutine.CurrentLoc.File) {
+	if !v.isUserFile(debugState.SelectedGoroutine.CurrentLoc.File) {
 		return Step{}, false, nil
 	}
 	step, err := v.buildStep(ctx, debugState)
@@ -131,7 +131,7 @@ func (v *Serializer) getGoroutineState(ctx context.Context, goroutine *api.Gorou
 		return Step{}, false, nil
 	}
 
-	if !isInMainDotGo(debugState.SelectedGoroutine.CurrentLoc.File) {
+	if !v.isUserFile(debugState.SelectedGoroutine.CurrentLoc.File) {
 		debugState, err = v.client.StepOut(ctx)
 		if err != nil {
 			return Step{}, true, fmt.Errorf("StepOut: %w", err)
@@ -139,7 +139,7 @@ func (v *Serializer) getGoroutineState(ctx context.Context, goroutine *api.Gorou
 		if debugState.Exited {
 			return Step{}, true, nil
 		}
-		if !isInMainDotGo(debugState.SelectedGoroutine.CurrentLoc.File) {
+		if !v.isUserFile(debugState.SelectedGoroutine.CurrentLoc.File) {
 			return Step{}, false, nil
 		}
 	}

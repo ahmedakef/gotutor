@@ -33,6 +33,8 @@ type Serializer struct {
 
 	// packageVarNames caches the names of main's package variables, see packageVariables
 	packageVarNames []string
+	// userFile is the path of the file that contains main.main, the program the user wrote
+	userFile string
 }
 
 func NewSerializer(client *gateway.Debug, logger zerolog.Logger) *Serializer {
@@ -94,11 +96,18 @@ func (v *Serializer) ExecutionSteps(ctx context.Context, limit int) (ExecutionRe
 }
 
 func (v *Serializer) initMainBreakPoint(ctx context.Context) error {
-	_, err := v.client.CreateBreakpoint(ctx, &api.Breakpoint{
+	bp, err := v.client.CreateBreakpoint(ctx, &api.Breakpoint{
 		Name:         "main",
 		FunctionName: "main.main",
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	if bp.File == "" {
+		return errNoMain
+	}
+	v.userFile = bp.File
+	return nil
 }
 
 // goToNextLine steps to the next line in the given goroutine
@@ -121,7 +130,7 @@ func (v *Serializer) goToNextLine(ctx context.Context, goroutine *api.Goroutine)
 		if debugState.Exited {
 			return Step{}, true, nil
 		}
-	} else if isInMainDotGo(debugState.SelectedGoroutine.CurrentLoc.File) {
+	} else if v.isUserFile(debugState.SelectedGoroutine.CurrentLoc.File) {
 		debugState, err = v.client.Step(ctx)
 		if err != nil {
 			return Step{}, true, fmt.Errorf("step: %w", err)
@@ -158,7 +167,7 @@ func (v *Serializer) goToNextLine(ctx context.Context, goroutine *api.Goroutine)
 		}
 	}
 	// if not in user code, don't build the step
-	if !isInMainDotGo(debugState.SelectedGoroutine.CurrentLoc.File) {
+	if !v.isUserFile(debugState.SelectedGoroutine.CurrentLoc.File) {
 		return Step{}, false, nil
 	}
 
@@ -269,7 +278,7 @@ func (v *Serializer) userStacktrace(ctx context.Context, goroutineID int64) ([]a
 	}
 	var userFrames []api.Stackframe
 	for i, frame := range frames {
-		if !isInMainDotGo(frame.File) {
+		if !v.isUserFile(frame.File) {
 			continue
 		}
 		scope := api.EvalScope{GoroutineID: goroutineID, Frame: i}
@@ -313,7 +322,7 @@ func (v *Serializer) isInvokingGoroutine(filePath string, line int) (bool, error
 }
 
 func (v *Serializer) continueToUserCode(ctx context.Context, debugState *api.DebuggerState) (*api.DebuggerState, bool, error) {
-	if isInMainDotGo(debugState.SelectedGoroutine.CurrentLoc.File) {
+	if v.isUserFile(debugState.SelectedGoroutine.CurrentLoc.File) {
 		return debugState, false, nil
 	}
 	v.logger.Debug().Msg(fmt.Sprintf("goroutine: %d, continue to user code", debugState.SelectedGoroutine.ID))
@@ -360,7 +369,7 @@ func (v *Serializer) continueToFirstFrameInMainDotGo(ctx context.Context, debugS
 	}
 	var breakPointName string
 	for _, frame := range stack {
-		if strings.HasSuffix(frame.Location.File, "main.go") {
+		if v.isUserFile(frame.Location.File) {
 			nextLine, err := v.getNextLine(frame.Location.File, frame.Location.Line)
 			if err != nil {
 				return nil, true, fmt.Errorf("goroutine: %d, get next line: %w", debugState.SelectedGoroutine.ID, err)
@@ -431,10 +440,9 @@ func internalFunction(goroutineFile string) bool {
 		strings.Contains(goroutineFile, "/libexec/")
 }
 
-// isInMainDotGo checks if the current location is in main.go file
-func isInMainDotGo(goroutineFile string) bool {
-	mainFie := strings.HasSuffix(goroutineFile, "main.go")
-	return mainFie
+// isUserFile reports whether file is the user's program, see userFile
+func (v *Serializer) isUserFile(file string) bool {
+	return file == v.userFile
 }
 
 // goroutineInRuntime checks if the goroutine is in runtime
