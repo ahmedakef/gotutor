@@ -40,13 +40,17 @@ func debug(cmd *cobra.Command, args []string) error {
 	if len(args) == 1 {
 		sourcePath = args[0]
 	}
+	fakeTime, err := useFakeTime(cmd, sourcePath, logger)
+	if err != nil {
+		return err
+	}
 	buildStart := time.Now()
-	binaryPath, err := dlv.Build(sourcePath, "")
+	binaryPath, err := dlv.Build(sourcePath, "", fakeTime)
 	if err != nil {
 		logger.Error().Err(err).Msg("failed to build binary")
 		return nil
 	}
-	logger.Info().Dur("duration", time.Since(buildStart)).Msg("binary built")
+	logger.Info().Dur("duration", time.Since(buildStart)).Bool("fakeTime", fakeTime).Msg("binary built")
 	defer gobuild.Remove(binaryPath)
 
 	opts, err := traceOptions(cmd, binaryPath)
@@ -70,7 +74,28 @@ func debug(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
+// useFakeTime reports whether to build the program at sourcePath to run on a simulated clock: if
+// the --fake-time flag asks for it and the program doesn't use the network, see dlv.ImportsNet
+func useFakeTime(cmd *cobra.Command, sourcePath string, logger zerolog.Logger) (bool, error) {
+	fakeTime, err := cmd.Flags().GetBool("fake-time")
+	if err != nil || !fakeTime {
+		return false, err
+	}
+	importsNet, err := dlv.ImportsNet(sourcePath)
+	if err != nil {
+		// the build will tell what's wrong with the program
+		logger.Debug().Err(err).Msg("fake time is off: can't read the program's imports")
+		return false, nil
+	}
+	if importsNet {
+		logger.Info().Msg("fake time is off: the program uses the network, which breaks on the simulated clock")
+		return false, nil
+	}
+	return true, nil
+}
+
 func init() {
 	rootCmd.AddCommand(debugCmd)
-
+	debugCmd.Flags().Bool("fake-time", false,
+		`run the program on a simulated clock, like the Go playground: it starts at 2009-11-10 23:00:00 UTC and time.Sleep returns at once, so goroutines take turns in the same order on every run. Programs that import net or a package under it run on the real clock.`)
 }

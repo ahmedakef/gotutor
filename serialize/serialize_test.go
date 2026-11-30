@@ -217,6 +217,49 @@ func main() {
 	}
 }
 
+func TestExecutionStepsOnTheSimulatedClock(t *testing.T) {
+	for _, tracer := range tracers {
+		t.Run(string(tracer), func(t *testing.T) {
+			sourcePath := filepath.Join(t.TempDir(), "main.go")
+			source := `package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func main() {
+	time.Sleep(time.Hour)
+	fmt.Println(time.Now().UTC())
+}
+`
+			if err := os.WriteFile(sourcePath, []byte(source), 0644); err != nil {
+				t.Fatal(err)
+			}
+			// on the real clock the sleep would last until the time limit
+			resp, err := buildAndTrace(t, sourcePath, true, serialize.Options{Tracer: tracer, StepLimit: 1000, TimeLimit: 20 * time.Second})
+			if err != nil {
+				t.Fatalf("execution steps: %v", err)
+			}
+			got := stepLines(resp.Steps)
+			if tracer == serialize.TracerStepping {
+				// it shows line 10 again after time.Now and UTC return
+				got = slices.Compact(got)
+			}
+			if want := []int{9, 10, 11}; !slices.Equal(got, want) {
+				t.Errorf("want lines %v, got %v", want, got)
+			}
+			// the clock starts at 2009-11-10 23:00:00 UTC, and the sleep moved it an hour
+			if want := "2009-11-11 00:00:00 +0000 UTC\n"; resp.StdOut != want {
+				t.Errorf("want the output %q without playback headers, got %q", want, resp.StdOut)
+			}
+			if !strings.Contains(string(resp.StdOutBytes), "\x00\x00PB") {
+				t.Error("want the output's bytes to keep the playback headers")
+			}
+		})
+	}
+}
+
 func TestExecutionStepsDescribesWhatEachGoroutineDoes(t *testing.T) {
 	for _, tracer := range tracers {
 		t.Run(string(tracer), func(t *testing.T) {
@@ -358,6 +401,12 @@ func traceProgram(t *testing.T, fileName, source string, opts serialize.Options)
 // traceFile builds and traces the program at sourcePath, like `gotutor debug` does
 func traceFile(t *testing.T, sourcePath string, opts serialize.Options) (serialize.ExecutionResponse, error) {
 	t.Helper()
+	return buildAndTrace(t, sourcePath, false, opts)
+}
+
+// buildAndTrace builds the program at sourcePath, on the simulated clock if fakeTime, and traces it
+func buildAndTrace(t *testing.T, sourcePath string, fakeTime bool, opts serialize.Options) (serialize.ExecutionResponse, error) {
+	t.Helper()
 	sourcePath, err := filepath.Abs(sourcePath)
 	if err != nil {
 		t.Fatal(err)
@@ -368,7 +417,7 @@ func traceFile(t *testing.T, sourcePath string, opts serialize.Options) (seriali
 		t.Fatal(err)
 	}
 
-	binaryPath, err := dlv.Build(sourcePath, "")
+	binaryPath, err := dlv.Build(sourcePath, "", fakeTime)
 	if err != nil {
 		t.Fatalf("build: %v", err)
 	}

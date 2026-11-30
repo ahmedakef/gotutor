@@ -5,10 +5,12 @@ import (
 )
 
 type ExecutionResponse struct {
-	Steps       []Step `json:"steps"`
-	Duration    string `json:"duration"`
-	StdOut      string `json:"stdout"`
-	StdErr      string `json:"stderr"`
+	Steps    []Step `json:"steps"`
+	Duration string `json:"duration"`
+	StdOut   string `json:"stdout"`
+	StdErr   string `json:"stderr"`
+	// StdOutBytes and StdErrBytes are what the program wrote, with the playback headers of a
+	// program on the simulated clock (dlv.FakeTimeTag), which StdOut and StdErr don't have
 	StdOutBytes []byte `json:"stdoutBytes,omitempty"`
 	StdErrBytes []byte `json:"stderrBytes,omitempty"`
 	// StopReason tells the user why the trace stopped before the program finished, e.g. the

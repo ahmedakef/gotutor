@@ -3,20 +3,25 @@ package dlv
 import (
 	"fmt"
 	"runtime"
+	"strings"
 
 	"github.com/go-delve/delve/pkg/gobuild"
 	"github.com/go-delve/delve/pkg/goversion"
 )
 
-// Build builds the binary in temporary directory and return the path to the binary given a sourcePath
-func Build(sourcePath string, outputPrefix string) (string, error) {
+// Build builds the binary in temporary directory and return the path to the binary given a sourcePath.
+// fakeTime builds it to run on a simulated clock, see FakeTimeTag.
+func Build(sourcePath string, outputPrefix string, fakeTime bool) (string, error) {
 	args := []string{sourcePath}
-	debugName, err := buildBinary(args, outputPrefix, false)
+	buildFlags := GetBuildFlags()
+	if fakeTime {
+		buildFlags = strings.TrimSpace(buildFlags + " -tags=" + FakeTimeTag)
+	}
+	debugName, err := buildBinary(args, outputPrefix, false, buildFlags)
 	return debugName, err
 }
 
-func buildBinary(args []string, outputPrefix string, isTest bool) (string, error) {
-	buildFlags := GetBuildFlags()
+func buildBinary(args []string, outputPrefix string, isTest bool, buildFlags string) (string, error) {
 	var debugName string
 	var err error
 	if isTest {
