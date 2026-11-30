@@ -105,6 +105,7 @@ type alias VisualizeState =
     , mode : Mode
     , flashMessage : Maybe String
     , config : Config
+    , stopReason : Maybe String
     }
 
 
@@ -145,10 +146,11 @@ stateToVisualize stepsState =
             , mode = stepsState.mode
             , flashMessage = stepsState.errorMessage
             , config = stepsState.config
+            , stopReason = stepsState.executionResponse.stopReason
             }
 
         Nothing ->
-            VisualizeState lastStep "" "" "" [] stepsState.sourceCode stepsState.scroll Nothing Nothing stepsState.mode stepsState.errorMessage stepsState.config
+            VisualizeState lastStep "" "" "" [] stepsState.sourceCode stepsState.scroll Nothing Nothing stepsState.mode stepsState.errorMessage stepsState.config stepsState.executionResponse.stopReason
 
 
 filterUserFrames : List StackFrame -> List StackFrame
@@ -523,7 +525,16 @@ backendStateView state =
             infoAlert "No step to show yet. Press Visualize to run the program, or move the slider."
 
         ( Nothing, Nothing, Just _ ) ->
-            text ""
+            case state.stopReason of
+                -- the trace stopped early, e.g. at the step limit: say why only part of the program is shown
+                Just reason ->
+                    div [ attribute "role" "status", css [ Styles.alertWarning, Tw.flex, Tw.items_start, Tw.gap_2 ] ]
+                        [ span [ css [ Tw.inline_flex, Tw.mt_0_dot_5, Tw.text_color Tw.amber_600 ] ] [ Icons.circleAlert 16 ]
+                        , text reason
+                        ]
+
+                Nothing ->
+                    text ""
 
 
 globalsView : Config -> List Variable -> Html msg

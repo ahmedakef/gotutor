@@ -110,12 +110,13 @@ func (c *Controller) GetExecutionSteps(ctx context.Context, sourceCode string) (
 	if err != nil {
 		return serialize.ExecutionResponse{}, fmt.Errorf("failed to run docker command: %w : %s", err, string(dockerOut))
 	}
-	if outputSanitized, ok := outputContainsError(string(dockerOut)); ok {
-		return serialize.ExecutionResponse{}, errors.New(outputSanitized)
-	}
-
+	// gotutor writes steps.json whenever it recorded steps, even if the trace stopped early (e.g. at
+	// the step limit, its log then mentions why), so only look for an error when there's no file
 	stepsFile, err := os.Open(fmt.Sprintf("%s/steps.json", tmpDir))
 	if err != nil {
+		if outputSanitized, ok := outputContainsError(string(dockerOut)); ok {
+			return serialize.ExecutionResponse{}, errors.New(outputSanitized)
+		}
 		return serialize.ExecutionResponse{}, fmt.Errorf("failed to read output file: %w, dockerOut: %s", err, string(dockerOut))
 	}
 	defer stepsFile.Close()

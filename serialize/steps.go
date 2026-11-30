@@ -11,6 +11,9 @@ type ExecutionResponse struct {
 	StdErr      string `json:"stderr"`
 	StdOutBytes []byte `json:"stdoutBytes,omitempty"`
 	StdErrBytes []byte `json:"stderrBytes,omitempty"`
+	// StopReason tells the user why the trace stopped before the program finished, e.g. the
+	// step limit. It's empty when the whole program was traced.
+	StopReason string `json:"stopReason,omitempty"`
 }
 
 type GoRoutineData struct {

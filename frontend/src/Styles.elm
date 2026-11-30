@@ -341,6 +341,16 @@ alertInfo =
         ]
 
 
+alertWarning : Css.Style
+alertWarning =
+    Css.batch
+        [ alertBase
+        , Tw.bg_color Tw.amber_50
+        , Tw.border_color Tw.amber_200
+        , Tw.text_color Tw.amber_900
+        ]
+
+
 alertDanger : Css.Style
 alertDanger =
     Css.batch

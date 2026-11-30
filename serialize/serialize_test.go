@@ -1,6 +1,7 @@
 package serialize_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -84,7 +85,7 @@ func main() {
 	x := 1
 	fmt.Println(x)
 }
-`)
+`, 1000)
 	if err != nil {
 		t.Fatalf("execution steps: %v", err)
 	}
@@ -94,8 +95,62 @@ func main() {
 	}
 }
 
-// traceProgram writes source to a file called fileName in a temporary directory, then builds and traces it
-func traceProgram(t *testing.T, fileName, source string) (serialize.ExecutionResponse, error) {
+func TestExecutionStepsKeepsTheStepsBeforeTheLimit(t *testing.T) {
+	resp, err := traceProgram(t, "main.go", `package main
+
+import "fmt"
+
+func main() {
+	for i := 0; i < 100; i++ {
+		fmt.Println(i)
+	}
+}
+`, 10)
+	if !errors.Is(err, serialize.ErrStepLimit) {
+		t.Fatalf("want the step limit error, got %v", err)
+	}
+	if len(resp.Steps) == 0 {
+		t.Error("want the steps recorded before the limit")
+	}
+	if !strings.Contains(resp.StopReason, "limit of 10 steps") {
+		t.Errorf("want the stop reason to mention the limit, got %q", resp.StopReason)
+	}
+	if !strings.HasPrefix(resp.StdOut, "0\n1\n") {
+		t.Errorf("want the output printed before the limit, got %q", resp.StdOut)
+	}
+}
+
+func TestExecutionStepsKeepsTheStepsBeforeAnError(t *testing.T) {
+	// after the panic, the tracer looks for the next line with code and finds only a comment
+	resp, err := traceProgram(t, "main.go", `package main
+
+import "fmt"
+
+func main() {
+	s := []int{1, 2, 3}
+	i := 5
+	fmt.Println("before")
+	fmt.Println(s[i])
+	// no code here
+}
+`, 1000)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if got := stepLines(resp.Steps); len(got) < 3 || !slices.Equal(got[:3], []int{6, 7, 8}) {
+		t.Errorf("want the steps before the error to start with lines 6, 7, 8, got %v", got)
+	}
+	if !strings.Contains(resp.StopReason, "error") {
+		t.Errorf("want the stop reason to mention the error, got %q", resp.StopReason)
+	}
+	if resp.StdOut != "before\n" {
+		t.Errorf("want the output printed before the error, got %q", resp.StdOut)
+	}
+}
+
+// traceProgram writes source to a file called fileName in a temporary directory, then builds and
+// traces it, recording at most limit steps
+func traceProgram(t *testing.T, fileName, source string, limit int) (serialize.ExecutionResponse, error) {
 	t.Helper()
 	sourcePath := filepath.Join(t.TempDir(), fileName)
 	if err := os.WriteFile(sourcePath, []byte(source), 0644); err != nil {
@@ -119,7 +174,7 @@ func traceProgram(t *testing.T, fileName, source string) (serialize.ExecutionRes
 	}
 	t.Cleanup(func() { _ = client.Detach(true) })
 
-	return serialize.NewSerializer(client, zerolog.Nop()).ExecutionSteps(t.Context(), 1000)
+	return serialize.NewSerializer(client, zerolog.Nop()).ExecutionSteps(t.Context(), limit)
 }
 
 // stepLines returns the line each step shows, the top user frame of its first goroutine
