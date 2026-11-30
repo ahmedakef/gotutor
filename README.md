@@ -23,7 +23,12 @@ The project is split into three components:
 ## Limitations
 gotutor traces a program by putting a breakpoint on every statement and recording a step each time a goroutine stops at one (the default `--tracer breakpoints`). The program runs with `GOMAXPROCS=1`, so one goroutine runs at a time:
 - A goroutine that loops without calling any function, e.g. busy-waiting on a flag another goroutine sets, never lets the other goroutines run. The trace then stops at the step or time limit.
-- The points where the scheduler switches goroutines can differ between runs.
+- The points where the scheduler switches goroutines can differ between runs, unless the program runs on the simulated clock (see below).
+
+With `debug --fake-time`, which https://gotutor.dev/ uses, the program runs on a simulated clock like the Go playground. It starts at 2009-11-10 23:00:00 UTC and `time.Sleep` returns at once, so goroutines take turns in the same order on every run. But the clock only moves when every goroutine is blocked:
+- While a goroutine keeps running, e.g. loops forever without blocking, the other goroutines' `time.Sleep` never ends.
+- A loop like `for time.Since(start) < time.Second` never ends.
+- Programs that import `net` or a package under it, e.g. `net/http`, run on the real clock: while they wait for a connection, the simulated clock would jump to the connection's timeout.
 
 A trace stops after 1000 steps or 50 seconds and shows what it recorded until then.
 
@@ -40,9 +45,9 @@ run delve server with the binary that `gotutor` will interact with to get execut
 
 ### debug
 ```
-gotutor debug
+gotutor debug [--fake-time] [main.go]
 ```
-build the go module in the current directory then contine the same as exec
+build the go module in the current directory, or the given file, then contine the same as exec. `--fake-time` runs the program on a simulated clock (see Limitations).
 
 ### connect
 ```

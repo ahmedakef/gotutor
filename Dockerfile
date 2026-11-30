@@ -25,8 +25,12 @@ ENV PATH="/usr/local/go/bin:${PATH}"
 
 # Pre-compile std with the same flags delve uses (pkg/gobuild adds
 # -gcflags='all=-N -l') so each run only compiles the user's main.go.
+# The second build is for programs on the simulated clock (gotutor debug
+# --fake-time): the faketime tag changes the runtime, so every package that
+# depends on it is compiled again.
 # This must run in this stage so GOROOT, HOME and CGO match the runtime.
-RUN go build -gcflags='all=-N -l' std
+RUN go build -gcflags='all=-N -l' std && \
+    go build -tags=faketime -gcflags='all=-N -l' std
 
 # Copy the compiled binary from the builder stage
 COPY --from=builder /app/gotutor .

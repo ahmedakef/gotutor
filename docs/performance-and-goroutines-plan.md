@@ -7,6 +7,7 @@
 | 3 | Make `buildStep` cheaper (user goroutines, user frames, main package vars only) | Implemented |
 | 4 | Drop duplicate stdout/stderr bytes from the response | Implemented |
 | 5 | Frontend "running" badge + regenerated example steps | Implemented |
+| 6 | Run programs on a simulated clock (`-tags=faketime`), except those that import `net` | Implemented, on in the backend |
 
 ## How a request works today
 A `/GetExecutionSteps` request goes through these steps:
@@ -67,7 +68,7 @@ Results on macOS for the examples, steps and the whole `gotutor debug` time:
 
 Limitations:
 - With `GOMAXPROCS=1`, and delve turning off asynchronous preemption, a goroutine that loops without calling a function never lets the others run, e.g. busy-waiting on a flag. The trace stops at the step or time limit.
-- The scheduler can switch goroutines at different points between runs: the debugger's pauses let real time pass.
+- On the real clock, the scheduler can switch goroutines at different points between runs: the debugger's pauses let real time pass. The simulated clock fixes that, see section 6.
 - Without the binary (`gotutor connect`), only the line breakpoints are set: loop headers show on their first pass only, and returning from a call doesn't show the caller's line again.
 
 Tests (`serialize/serialize_test.go`): the shared tests run on both tracers, including the exact line sequence of a loop that calls a function. `TestBreakpointsTracer` covers WaitGroup workers, select over two goroutines, `algo := pick()`, a panic, `recover` and a deadlock, with programs in `serialize/testdata`.
@@ -97,3 +98,26 @@ The backend module pins `github.com/ahmedakef/gotutor` to a published version (t
 
 ## 5. Frontend touch (Implemented)
 The goroutine whose line is highlighted is marked as "running" in the goroutines panel. `frontend/src/initialProgram/steps.json` is regenerated with `make updateExample`.
+
+## 6. Simulated clock (Implemented)
+`gotutor debug --fake-time` builds the program with `-tags=faketime`, like the Go playground and the backend's `/compile` already do. The runtime then uses a simulated clock: it starts at 2009-11-10 23:00:00 UTC and only moves when every goroutine is blocked, straight to the next timer.
+- `time.Sleep` returns at once, so programs that sleep take less of the time limit.
+- The goroutines take turns in the same order on every run, however long the debugger's pauses take.
+- The program's writes to stdout and stderr get playback headers. `serialize` removes them from `StdOut` and `StdErr`; `StdOutBytes` and `StdErrBytes` keep them for `/compile`.
+
+The backend turns it on with the `_fakeTime` constant in `backend/src/controller/controller.go`. The image pre-compiles std a second time with the tag, about 90MB more, because the tag changes the runtime and so every package that depends on it.
+
+Results on macOS with the breakpoints tracer, two runs each:
+
+| Example | Real clock | Simulated clock |
+|---------|-----------:|----------------:|
+| `example/main.go` | 5.4s | 2.4s, the same steps in both runs |
+| goroutines | 3.8s | 2.3s, the same steps |
+| sieve | 6.7s | 4.8s, the same steps |
+| fib, pi, hello | same | same |
+
+Limitations:
+- Programs that import `net` or a package under it (`dlv.ImportsNet`) stay on the real clock. While such a program waits for a connection, the runtime sees every goroutine blocked and moves the clock to the next timer, e.g. the connection's timeout. On macOS that made the HTTP example's request fail. The Go playground runs that example on the simulated clock on Linux, so it may work in the Docker image, but that's untested.
+- Time stands still while any goroutine can run, which is also true on the Go playground:
+  - A goroutine that keeps running, e.g. loops forever without blocking, keeps the others' `time.Sleep` from ending. On the real clock the scheduler preempts it and they wake up. In a test with a loop that calls `fmt.Sprint` while `main` sleeps 10ms, the real clock finished in 14 steps; the simulated one never got past the sleep and stopped at the time limit.
+  - A loop like `for time.Since(start) < time.Second` never ends.

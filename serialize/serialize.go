@@ -158,8 +158,10 @@ func readOutput(resp *ExecutionResponse) error {
 	if err != nil {
 		return fmt.Errorf("read stderr: %w", err)
 	}
-	resp.StdOut = string(stdout)
-	resp.StdErr = string(stderr)
+	resp.StdOut = string(removePlaybackHeaders(stdout))
+	resp.StdErr = string(removePlaybackHeaders(stderr))
+	// the bytes keep the playback headers of a program on the simulated clock: the backend's
+	// /compile uses them to replay the output with its timing
 	resp.StdOutBytes = stdout
 	resp.StdErrBytes = stderr
 	return nil

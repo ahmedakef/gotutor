@@ -24,6 +24,11 @@ const (
 	//   - "breakpoints" puts a breakpoint on every statement and follows every goroutine.
 	//   - "stepping" is the previous tracer: it steps through the main goroutine only.
 	_tracer = "breakpoints"
+	// _fakeTime runs programs on a simulated clock, like the Go playground: time.Sleep returns at
+	// once and goroutines take turns in the same order on every run, but the clock starts in 2009.
+	// Programs that import net or a package under it run on the real clock either way, the
+	// simulated one breaks their connections.
+	_fakeTime = true
 )
 
 // Handler is a struct which represents the backend handler
@@ -96,7 +101,7 @@ func (c *Controller) GetExecutionSteps(ctx context.Context, sourceCode string) (
 		"--memory", "512m",
 		"--pids-limit", "256",
 		"-v", sourceCodeMapping, "-v", outputMapping,
-		"ahmedakef/gotutor", "debug", "--tracer", _tracer, "/data/main.go")
+		"ahmedakef/gotutor", "debug", "--tracer", _tracer, fmt.Sprintf("--fake-time=%t", _fakeTime), "/data/main.go")
 	// CommandContext only kills the docker CLI client when ctx is cancelled;
 	// the container keeps running under dockerd. Stop the container explicitly.
 	dockerCommand.Cancel = func() error {
