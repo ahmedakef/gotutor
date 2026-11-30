@@ -71,6 +71,7 @@ type alias Goroutine =
     { id : Int
     , currentLoc : Location
     , userCurrentLoc : Location
+    , goStatementLoc : Maybe Location -- where the go statement that started the goroutine is
     }
 
 
@@ -103,6 +104,7 @@ type alias Step =
 type alias GoroutinesData =
     { goroutine : Goroutine
     , stacktrace : List StackFrame
+    , status : String -- what the goroutine is doing, e.g. "running" or "chan receive"; empty in older steps
     }
 
 
@@ -130,10 +132,11 @@ locationDecoder =
 
 goroutineDecoder : Decoder Goroutine
 goroutineDecoder =
-    map3 Goroutine
+    map4 Goroutine
         (field "id" int)
         (field "currentLoc" locationDecoder)
         (field "userCurrentLoc" locationDecoder)
+        (maybe (field "goStatementLoc" locationDecoder))
 
 
 variableDecoder : Decoder Variable
@@ -253,9 +256,11 @@ stepDecoder =
 
 goroutinesDataDecoder : Decoder GoroutinesData
 goroutinesDataDecoder =
-    map2 GoroutinesData
+    map3 GoroutinesData
         (field "Goroutine" goroutineDecoder)
-        (field "Stacktrace" stacktraceDecoder)
+        -- a goroutine without frames has "Stacktrace": null
+        (field "Stacktrace" (nullable stacktraceDecoder |> map (Maybe.withDefault [])))
+        (maybe (field "Status" string) |> map (Maybe.withDefault ""))
 
 
 stepsDecoder : Decoder (List Step)
