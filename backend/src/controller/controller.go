@@ -20,6 +20,10 @@ import (
 
 const (
 	_allowedConcurrency = 10
+	// _tracer is how gotutor traces programs, passed to its --tracer flag:
+	//   - "breakpoints" puts a breakpoint on every statement and follows every goroutine.
+	//   - "stepping" is the previous tracer: it steps through the main goroutine only.
+	_tracer = "breakpoints"
 )
 
 // Handler is a struct which represents the backend handler
@@ -92,7 +96,7 @@ func (c *Controller) GetExecutionSteps(ctx context.Context, sourceCode string) (
 		"--memory", "512m",
 		"--pids-limit", "256",
 		"-v", sourceCodeMapping, "-v", outputMapping,
-		"ahmedakef/gotutor", "debug", "/data/main.go")
+		"ahmedakef/gotutor", "debug", "--tracer", _tracer, "/data/main.go")
 	// CommandContext only kills the docker CLI client when ctx is cancelled;
 	// the container keeps running under dockerd. Stop the container explicitly.
 	dockerCommand.Cancel = func() error {

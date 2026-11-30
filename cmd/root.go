@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/ahmedakef/gotutor/serialize"
 	"github.com/rs/zerolog"
 	"github.com/spf13/cobra"
 )
@@ -46,4 +47,6 @@ func Execute() {
 }
 
 func init() {
+	rootCmd.PersistentFlags().String("tracer", string(serialize.TracerBreakpoints),
+		`how to trace the program: "breakpoints" follows every goroutine, "stepping" (the previous tracer) follows only the main goroutine`)
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/ahmedakef/gotutor/gateway"
 	"github.com/ahmedakef/gotutor/serialize"
 	"github.com/rs/zerolog"
+	"github.com/spf13/cobra"
 )
 
 const (
@@ -19,7 +20,36 @@ const (
 	_timeLimit = 50 * time.Second
 )
 
-func getAndWriteSteps(ctx context.Context, client *gateway.Debug, logger zerolog.Logger) error {
+// traceOptions returns how to trace the program at binaryPath, from the command's flags
+func traceOptions(cmd *cobra.Command, binaryPath string) (serialize.Options, error) {
+	name, err := cmd.Flags().GetString("tracer")
+	if err != nil {
+		return serialize.Options{}, err
+	}
+	tracer, err := serialize.ParseTracer(name)
+	if err != nil {
+		return serialize.Options{}, err
+	}
+	return serialize.Options{
+		Tracer:     tracer,
+		StepLimit:  _stepsLimit,
+		TimeLimit:  _timeLimit,
+		BinaryPath: binaryPath,
+	}, nil
+}
+
+// setProgramEnv sets the environment variables the tracer needs the program to run with. Delve
+// starts the program with gotutor's environment, so this must happen before it does.
+func setProgramEnv(tracer serialize.Tracer) error {
+	for key, value := range tracer.ProgramEnv() {
+		if err := os.Setenv(key, value); err != nil {
+			return fmt.Errorf("set %s: %w", key, err)
+		}
+	}
+	return nil
+}
+
+func getAndWriteSteps(ctx context.Context, client *gateway.Debug, logger zerolog.Logger, opts serialize.Options) error {
 
 	defer func() {
 		logger.Debug().Msg("killing the debugger")
@@ -31,7 +61,7 @@ func getAndWriteSteps(ctx context.Context, client *gateway.Debug, logger zerolog
 
 	serializer := serialize.NewSerializer(client, logger)
 	traceStart := time.Now()
-	steps, err := serializer.ExecutionSteps(ctx, serialize.Options{StepLimit: _stepsLimit, TimeLimit: _timeLimit})
+	steps, err := serializer.ExecutionSteps(ctx, opts)
 	if err != nil {
 		if len(steps.Steps) == 0 {
 			return fmt.Errorf("failed to get execution steps: %w", err)
@@ -39,7 +69,7 @@ func getAndWriteSteps(ctx context.Context, client *gateway.Debug, logger zerolog
 		// the steps recorded so far are still worth showing, steps.StopReason tells the user why it stopped
 		logger.Warn().Err(err).Msg("trace stopped early")
 	}
-	logger.Info().Dur("duration", time.Since(traceStart)).Int("steps", len(steps.Steps)).Msg("execution traced")
+	logger.Info().Dur("duration", time.Since(traceStart)).Int("steps", len(steps.Steps)).Str("tracer", string(opts.Tracer)).Msg("execution traced")
 	// make sure the output directory exists
 	err = os.MkdirAll("output", 0755)
 	if err != nil {
