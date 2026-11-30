@@ -42,6 +42,8 @@ type Serializer struct {
 	packageVarNames []string
 	// userFile is the path of the file that contains main.main, the program the user wrote
 	userFile string
+	// runtimeStrings caches the runtime's arrays of strings, see runtimeString
+	runtimeStrings map[string][]string
 }
 
 func NewSerializer(client *gateway.Debug, logger zerolog.Logger) *Serializer {
@@ -270,6 +272,7 @@ func (v *Serializer) buildStep(ctx context.Context, debugState *api.DebuggerStat
 	goroutinesData := []GoRoutineData{{ // we want to make the current goroutine the first one
 		Goroutine:  debugState.SelectedGoroutine,
 		Stacktrace: stacktrace,
+		Status:     v.goroutineStatus(ctx, debugState.SelectedGoroutine),
 	}}
 	goroutines = removeGorotine(goroutines, debugState.SelectedGoroutine)
 	for _, goroutine := range goroutines {
@@ -284,6 +287,7 @@ func (v *Serializer) buildStep(ctx context.Context, debugState *api.DebuggerStat
 		goroutinesData = append(goroutinesData, GoRoutineData{
 			Goroutine:  goroutine,
 			Stacktrace: stacktrace,
+			Status:     v.goroutineStatus(ctx, goroutine),
 		})
 	}
 
@@ -350,7 +354,7 @@ func (v *Serializer) userStacktrace(ctx context.Context, goroutineID int64) ([]a
 	}
 	var userFrames []api.Stackframe
 	for i, frame := range frames {
-		if !v.isUserFile(frame.File) {
+		if !v.isUserFile(frame.File) || isGoWrapper(frame.Function) {
 			continue
 		}
 		scope := api.EvalScope{GoroutineID: goroutineID, Frame: i}
@@ -510,6 +514,13 @@ func equalLocation(loc1, loc2 api.Location) bool {
 func internalFunction(goroutineFile string) bool {
 	return strings.Contains(goroutineFile, "src/runtime/") ||
 		strings.Contains(goroutineFile, "/libexec/")
+}
+
+// isGoWrapper reports whether fn is the function the compiler generates for a go statement with
+// arguments, e.g. main.main.gowrap1 for `go work(1, &wg)`. It's in the user's file, on the go
+// statement's line, below the function the goroutine runs.
+func isGoWrapper(fn *api.Function) bool {
+	return fn != nil && (strings.Contains(fn.Name(), ".gowrap") || strings.Contains(fn.Name(), "·dwrap·"))
 }
 
 // isUserFile reports whether file is the user's program, see userFile

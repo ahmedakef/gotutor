@@ -19,6 +19,9 @@ type ExecutionResponse struct {
 type GoRoutineData struct {
 	Goroutine  *api.Goroutine
 	Stacktrace []api.Stackframe
+	// Status says what the goroutine is doing, in the words of a panic's stack trace: "running",
+	// "runnable", or what it waits for, e.g. "chan receive"
+	Status string
 }
 
 type Step struct {

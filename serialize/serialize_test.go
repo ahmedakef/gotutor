@@ -63,6 +63,9 @@ func TestExecutionStepsOnlyContainsUserCode(t *testing.T) {
 				if !strings.HasSuffix(frame.File, "main.go") {
 					t.Errorf("step %d: goroutine %d has non-user frame %s", i, g.Goroutine.ID, frame.Function.Name())
 				}
+				if strings.Contains(frame.Function.Name(), "gowrap") {
+					t.Errorf("step %d: goroutine %d has the go statement's wrapper frame %s", i, g.Goroutine.ID, frame.Function.Name())
+				}
 			}
 			if len(g.Stacktrace) > 0 && g.Stacktrace[0].Function.Name() == "main.work" {
 				sawWorker = true
@@ -204,6 +207,53 @@ func main() {
 				t.Errorf("want the stop reason to mention the time limit, got %q", resp.StopReason)
 			}
 		})
+	}
+}
+
+func TestExecutionStepsDescribesWhatEachGoroutineDoes(t *testing.T) {
+	resp, err := traceProgram(t, "main.go", `package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func receive(ch chan int) {
+	<-ch
+}
+
+func main() {
+	ch := make(chan int)
+	go receive(ch)
+	time.Sleep(100 * time.Millisecond)
+	fmt.Println("done")
+}
+`, serialize.Options{StepLimit: 1000})
+	if err != nil {
+		t.Fatalf("execution steps: %v", err)
+	}
+	if len(resp.Steps) == 0 {
+		t.Fatal("no steps")
+	}
+	// by the last step, the goroutine has been waiting on the channel for a while
+	last := resp.Steps[len(resp.Steps)-1]
+	if got := last.GoroutinesData[0].Status; got != "running" {
+		t.Errorf("want the goroutine on the step's line to be running, got %q", got)
+	}
+	var receiver *serialize.GoRoutineData
+	for i, g := range last.GoroutinesData {
+		if len(g.Stacktrace) > 0 && g.Stacktrace[0].Function.Name() == "main.receive" {
+			receiver = &last.GoroutinesData[i]
+		}
+	}
+	if receiver == nil {
+		t.Fatal("want the receiving goroutine in the last step")
+	}
+	if receiver.Status != "chan receive" {
+		t.Errorf("want the receiving goroutine to wait on chan receive, got %q", receiver.Status)
+	}
+	if line := receiver.Goroutine.GoStatementLoc.Line; line != 14 {
+		t.Errorf("want the receiving goroutine to be started on line 14, got %d", line)
 	}
 }
 

@@ -625,7 +625,7 @@ goroutineView config isRunning goroutineData =
         ]
 
 
-goroutineInfoView : Bool -> GoroutinesData -> Html msg
+goroutineInfoView : Bool -> GoroutinesData -> Html Msg
 goroutineInfoView isRunning goroutineData =
     let
         gInfo =
@@ -635,32 +635,60 @@ goroutineInfoView isRunning goroutineData =
             else
                 "Goroutine #" ++ String.fromInt goroutineData.goroutine.id
 
-        runningBadge =
+        pill =
+            Css.batch
+                [ Tw.inline_flex
+                , Tw.items_center
+                , Tw.gap_1_dot_5
+                , Tw.rounded_full
+                , Tw.px_2
+                , Tw.py_0_dot_5
+                , Tw.text_xs
+                , Tw.font_medium
+                , Tw.whitespace_nowrap
+                ]
+
+        statusBadge =
             if isRunning then
-                span
-                    [ css
-                        [ Tw.inline_flex
-                        , Tw.items_center
-                        , Tw.gap_1_dot_5
-                        , Tw.rounded_full
-                        , Tw.bg_color Tw.emerald_50
-                        , Tw.text_color Tw.emerald_700
-                        , Tw.px_2
-                        , Tw.py_0_dot_5
-                        , Tw.text_xs
-                        , Tw.font_medium
-                        ]
-                    ]
+                span [ css [ pill, Tw.bg_color Tw.emerald_50, Tw.text_color Tw.emerald_700 ] ]
                     [ span [ css [ Tw.w_1_dot_5, Tw.h_1_dot_5, Tw.rounded_full, Tw.bg_color Tw.emerald_500 ] ] []
                     , text "running"
                     ]
 
-            else
+            else if String.isEmpty goroutineData.status then
                 text ""
+
+            else
+                -- the same words a panic's stack trace uses, e.g. "chan receive" or "sleep"
+                span
+                    [ title ("What the goroutine is doing: " ++ goroutineData.status)
+                    , css [ pill, Tw.bg_color Tw.slate_100, Tw.text_color Tw.slate_600 ]
+                    ]
+                    [ text goroutineData.status ]
+
+        startedAt =
+            case goroutineData.goroutine.goStatementLoc of
+                Just loc ->
+                    if String.endsWith "main.go" loc.file then
+                        p
+                            [ css [ Styles.muted, Tw.text_xs, Tw.cursor_default ]
+                            , onMouseEnter (Highlight loc.line)
+                            , onMouseLeave (Unhighlight loc.line)
+                            ]
+                            [ text <| "Started by the go statement on line " ++ String.fromInt loc.line ]
+
+                    else
+                        text ""
+
+                Nothing ->
+                    text ""
     in
-    div [ css [ Tw.flex, Tw.items_center, Tw.justify_between, Tw.gap_2, Tw.pl_8, Css.minHeight (Css.rem 1.5) ] ]
-        [ h3 [ css [ Tw.text_sm, Tw.font_semibold, Tw.text_color Tw.slate_900 ] ] [ text gInfo ]
-        , runningBadge
+    div [ css [ Tw.pl_8 ] ]
+        [ div [ css [ Tw.flex, Tw.items_center, Tw.justify_between, Tw.gap_2, Css.minHeight (Css.rem 1.5) ] ]
+            [ h3 [ css [ Tw.text_sm, Tw.font_semibold, Tw.text_color Tw.slate_900 ] ] [ text gInfo ]
+            , statusBadge
+            ]
+        , startedAt
         ]
 
 
