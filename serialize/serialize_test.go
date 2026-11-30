@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ahmedakef/gotutor/dlv"
 	"github.com/ahmedakef/gotutor/serialize"
@@ -38,7 +39,7 @@ func TestExecutionStepsOnlyContainsUserCode(t *testing.T) {
 	}
 	defer client.Detach(true)
 
-	resp, err := serialize.NewSerializer(client, zerolog.Nop()).ExecutionSteps(t.Context(), 1000)
+	resp, err := serialize.NewSerializer(client, zerolog.Nop()).ExecutionSteps(t.Context(), serialize.Options{StepLimit: 1000})
 	if err != nil {
 		t.Fatalf("execution steps: %v", err)
 	}
@@ -85,7 +86,7 @@ func main() {
 	x := 1
 	fmt.Println(x)
 }
-`, 1000)
+`, serialize.Options{StepLimit: 1000})
 	if err != nil {
 		t.Fatalf("execution steps: %v", err)
 	}
@@ -105,7 +106,7 @@ func main() {
 		fmt.Println(i)
 	}
 }
-`, 10)
+`, serialize.Options{StepLimit: 10})
 	if !errors.Is(err, serialize.ErrStepLimit) {
 		t.Fatalf("want the step limit error, got %v", err)
 	}
@@ -133,7 +134,7 @@ func main() {
 	fmt.Println(s[i])
 	// no code here
 }
-`, 1000)
+`, serialize.Options{StepLimit: 1000})
 	if err == nil {
 		t.Fatal("want an error")
 	}
@@ -148,9 +149,67 @@ func main() {
 	}
 }
 
+func TestExecutionStepsHaltsAProgramThatRunsPastTheTimeLimit(t *testing.T) {
+	tests := []struct {
+		name   string
+		source string
+	}{
+		{
+			// main never moves to another line, so the tracer waits for a Step that never returns
+			name: "main waits while a goroutine spins",
+			source: `package main
+
+import "fmt"
+
+func spin() {
+	for {
+	}
+}
+
+func main() {
+	fmt.Println("start")
+	go spin()
+	select {}
+}
+`,
+		},
+		{
+			name: "main never ends",
+			source: `package main
+
+import "fmt"
+
+func main() {
+	for i := 0; ; i++ {
+		fmt.Println(i)
+	}
+}
+`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			start := time.Now()
+			resp, err := traceProgram(t, "main.go", tt.source, serialize.Options{StepLimit: 1000, TimeLimit: 2 * time.Second})
+			if !errors.Is(err, serialize.ErrTimeLimit) {
+				t.Fatalf("want the time limit error, got %v", err)
+			}
+			if elapsed := time.Since(start); elapsed > 15*time.Second {
+				t.Errorf("want the trace to stop soon after the time limit, it took %s", elapsed)
+			}
+			if len(resp.Steps) == 0 {
+				t.Error("want the steps recorded before the time limit")
+			}
+			if !strings.Contains(resp.StopReason, "time limit of 2s") {
+				t.Errorf("want the stop reason to mention the time limit, got %q", resp.StopReason)
+			}
+		})
+	}
+}
+
 // traceProgram writes source to a file called fileName in a temporary directory, then builds and
-// traces it, recording at most limit steps
-func traceProgram(t *testing.T, fileName, source string, limit int) (serialize.ExecutionResponse, error) {
+// traces it
+func traceProgram(t *testing.T, fileName, source string, opts serialize.Options) (serialize.ExecutionResponse, error) {
 	t.Helper()
 	sourcePath := filepath.Join(t.TempDir(), fileName)
 	if err := os.WriteFile(sourcePath, []byte(source), 0644); err != nil {
@@ -174,7 +233,7 @@ func traceProgram(t *testing.T, fileName, source string, limit int) (serialize.E
 	}
 	t.Cleanup(func() { _ = client.Detach(true) })
 
-	return serialize.NewSerializer(client, zerolog.Nop()).ExecutionSteps(t.Context(), limit)
+	return serialize.NewSerializer(client, zerolog.Nop()).ExecutionSteps(t.Context(), opts)
 }
 
 // stepLines returns the line each step shows, the top user frame of its first goroutine

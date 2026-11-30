@@ -12,7 +12,12 @@ import (
 	"github.com/rs/zerolog"
 )
 
-const _stepsLimit = 1000
+const (
+	_stepsLimit = 1000
+	// _timeLimit is how long a program is traced before it's halted. A program that never ends, or
+	// gets stuck, would otherwise run until the backend kills its container minutes later.
+	_timeLimit = 50 * time.Second
+)
 
 func getAndWriteSteps(ctx context.Context, client *gateway.Debug, logger zerolog.Logger) error {
 
@@ -26,7 +31,7 @@ func getAndWriteSteps(ctx context.Context, client *gateway.Debug, logger zerolog
 
 	serializer := serialize.NewSerializer(client, logger)
 	traceStart := time.Now()
-	steps, err := serializer.ExecutionSteps(ctx, _stepsLimit)
+	steps, err := serializer.ExecutionSteps(ctx, serialize.Options{StepLimit: _stepsLimit, TimeLimit: _timeLimit})
 	if err != nil {
 		if len(steps.Steps) == 0 {
 			return fmt.Errorf("failed to get execution steps: %w", err)
