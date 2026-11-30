@@ -35,13 +35,20 @@ func execute(cmd *cobra.Command, args []string) error {
 	logger := ctx.Value(loggerKey).(zerolog.Logger)
 
 	binaryPath := args[0]
+	opts, err := traceOptions(cmd, binaryPath)
+	if err != nil {
+		return err
+	}
+	if err := setProgramEnv(opts.Tracer); err != nil {
+		return err
+	}
 	client, err := dlv.RunServerAndGetClient(binaryPath, "", dlv.GetBuildFlags(), debugger.ExecutingExistingFile)
 	if err != nil {
 		logger.Error().Err(err).Msg("runServerAndGetClient")
 		return nil
 	}
 
-	err = getAndWriteSteps(ctx, client, logger)
+	err = getAndWriteSteps(ctx, client, logger, opts)
 	if err != nil {
 		logger.Error().Err(err).Msg("getAndWriteSteps")
 		return nil

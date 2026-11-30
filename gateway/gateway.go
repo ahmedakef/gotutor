@@ -209,6 +209,20 @@ func (d *Debug) SwitchGoroutine(ctx context.Context, goroutineID int64) (*api.De
 	return d.client.SwitchGoroutine(goroutineID)
 }
 
+// DisassemblePC returns the instructions of the function that contains pc
+func (d *Debug) DisassemblePC(ctx context.Context, scope api.EvalScope, pc uint64, flavour api.AssemblyFlavour) (api.AsmInstructions, error) {
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
+	}
+	d.getToken()
+	defer d.releaseToken()
+	if ctx.Err() != nil {
+		return nil, context.Cause(ctx)
+	}
+
+	return d.client.DisassemblePC(scope, pc, flavour)
+}
+
 func (d *Debug) TraceDirectory(ctx context.Context) (string, error) {
 	if ctx.Err() != nil {
 		return "", context.Cause(ctx)

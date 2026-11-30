@@ -1,7 +1,6 @@
 package serialize
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -53,12 +52,50 @@ func NewSerializer(client *gateway.Debug, logger zerolog.Logger) *Serializer {
 	}
 }
 
-// Options control how much of a program ExecutionSteps traces
+// Tracer is how ExecutionSteps moves the program from one step to the next
+type Tracer string
+
+const (
+	// TracerBreakpoints puts a breakpoint on every statement of the user's file and records a step
+	// each time any goroutine hits one, so every goroutine is traced, see breakAtEveryStatement.
+	TracerBreakpoints Tracer = "breakpoints"
+	// TracerStepping follows the main goroutine with Step, Next and StepOut; the other goroutines
+	// only show up in its steps, see stepThroughMain.
+	TracerStepping Tracer = "stepping"
+)
+
+// ParseTracer returns the tracer called name
+func ParseTracer(name string) (Tracer, error) {
+	switch t := Tracer(name); t {
+	case TracerBreakpoints, TracerStepping:
+		return t, nil
+	default:
+		return "", fmt.Errorf("unknown tracer %q, want %q or %q", name, TracerBreakpoints, TracerStepping)
+	}
+}
+
+// ProgramEnv returns the environment variables the program needs to run with to be traced by t
+func (t Tracer) ProgramEnv() map[string]string {
+	if t == TracerBreakpoints {
+		// one goroutine runs at a time: two goroutines can't hit breakpoints at once (delve would
+		// report only one of them), and the order they take turns in is easier to follow
+		return map[string]string{"GOMAXPROCS": "1"}
+	}
+	return nil
+}
+
+// Options control how ExecutionSteps traces a program
 type Options struct {
-	// StepLimit is the most steps to record
+	// Tracer is how the program moves from one step to the next, TracerBreakpoints if empty
+	Tracer Tracer
+	// StepLimit is the most steps to record, zero means no limit
 	StepLimit int
 	// TimeLimit is how long the trace may run before the program is halted, zero means no limit
 	TimeLimit time.Duration
+	// BinaryPath is the program's executable. TracerBreakpoints reads its debug info to find all
+	// the statements; without it, loop headers show only on the first pass and returning from a
+	// call doesn't show the caller's line again.
+	BinaryPath string
 }
 
 // ExecutionSteps runs the program and records a step each time it moves to a new line of the
@@ -68,7 +105,16 @@ type Options struct {
 func (v *Serializer) ExecutionSteps(ctx context.Context, opts Options) (ExecutionResponse, error) {
 	start := time.Now()
 	ctx, stopTimer := v.haltAfter(ctx, opts.TimeLimit)
-	steps, err := v.stepThroughMain(ctx, opts.StepLimit)
+	var steps []Step
+	var err error
+	switch opts.Tracer {
+	case TracerBreakpoints, "":
+		steps, err = v.breakAtEveryStatement(ctx, opts)
+	case TracerStepping:
+		steps, err = v.stepThroughMain(ctx, opts.StepLimit)
+	default:
+		err = fmt.Errorf("unknown tracer %q", opts.Tracer)
+	}
 	stopTimer()
 	resp := ExecutionResponse{
 		Steps:      steps,
@@ -102,42 +148,6 @@ func (v *Serializer) haltAfter(ctx context.Context, limit time.Duration) (contex
 	}
 }
 
-// stepThroughMain follows the main goroutine with Step, Next and StepOut, see goToNextLine
-func (v *Serializer) stepThroughMain(ctx context.Context, limit int) ([]Step, error) {
-	stepsSoFar := 0
-	err := v.initMainBreakPoint(ctx)
-	if err != nil {
-		return nil, err
-	}
-	debugState, err := v.client.Continue(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("main goroutine: continue: %w", err)
-	}
-
-	if debugState.Exited {
-		return nil, nil
-	}
-
-	var allSteps []Step
-	for ctx.Err() == nil {
-		stepsSoFar++
-		if stepsSoFar >= limit {
-			return allSteps, fmt.Errorf("%w: %d", ErrStepLimit, limit)
-		}
-		step, exited, err := v.goToNextLine(ctx, debugState.SelectedGoroutine)
-		if err != nil {
-			return allSteps, err
-		}
-		if step.isValid() {
-			allSteps = append(allSteps, step)
-		}
-		if exited {
-			break
-		}
-	}
-	return allSteps, context.Cause(ctx)
-}
-
 // readOutput fills in what the program wrote to stdout and stderr
 func readOutput(resp *ExecutionResponse) error {
 	stdout, err := os.ReadFile("output/stdout.log")
@@ -169,97 +179,33 @@ func stopReason(err error, opts Options) string {
 	}
 }
 
-func (v *Serializer) initMainBreakPoint(ctx context.Context) error {
+// initMainBreakPoint creates a breakpoint at the start of main.main, the first line of the user's
+// code that's traced
+func (v *Serializer) initMainBreakPoint(ctx context.Context) (*api.Breakpoint, error) {
 	bp, err := v.client.CreateBreakpoint(ctx, &api.Breakpoint{
 		Name:         "main",
 		FunctionName: "main.main",
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if bp.File == "" {
-		return errNoMain
+		return nil, errNoMain
 	}
 	v.userFile = bp.File
-	return nil
+	return bp, nil
 }
 
-// goToNextLine steps to the next line in the given goroutine
-func (v *Serializer) goToNextLine(ctx context.Context, goroutine *api.Goroutine) (Step, bool, error) {
-	debugState, err := v.client.SwitchGoroutine(ctx, goroutine.ID)
-	if err != nil {
-		return Step{}, true, fmt.Errorf("goroutine: %d, switching goroutine: %w", goroutine.ID, err)
-	}
-
-	var exited bool
-	invokingGoroutine, err := v.isInvokingGoroutine(debugState.SelectedGoroutine.CurrentLoc.File, debugState.SelectedGoroutine.CurrentLoc.Line)
-	if err != nil {
-		return Step{}, true, fmt.Errorf("goroutine: %d, isInvokingGoroutine: %w", goroutine.ID, err)
-	}
-	if invokingGoroutine {
-		debugState, err = v.client.Next(ctx)
-		if err != nil {
-			return Step{}, true, fmt.Errorf("step: %w", err)
-		}
-		if debugState.Exited {
-			return Step{}, true, nil
-		}
-	} else if v.isUserFile(debugState.SelectedGoroutine.CurrentLoc.File) {
-		debugState, err = v.client.Step(ctx)
-		if err != nil {
-			return Step{}, true, fmt.Errorf("step: %w", err)
-		}
-		if debugState.Exited {
-			v.logger.Debug().Any("debugState", debugState).Msg("read exit signal")
-			return Step{}, true, nil
-		}
-	} else if equalLocation(debugState.SelectedGoroutine.CurrentLoc, debugState.SelectedGoroutine.UserCurrentLoc) { // if not in runtime
-		debugState, err = v.client.StepOut(ctx)
-		if err != nil {
-			return Step{}, true, fmt.Errorf("stepOut: %w", err)
-		}
-		if debugState.Exited {
-			return Step{}, true, nil
-		}
-	} else if goroutineInRuntime(debugState.SelectedGoroutine.CurrentLoc.File) { // if in runtime
-		debugState, exited, err = v.continueToUserCode(ctx, debugState)
-		if err != nil {
-			return Step{}, true, fmt.Errorf("continueToUserCode: %w", err)
-		}
-		if exited {
-			v.logger.Debug().Any("debugState", debugState).Msg("read exit signal")
-			return Step{}, true, nil
-		}
-	} else { // in a function in runtime but still have user code in one of the frames
-		debugState, exited, err = v.continueToFirstFrameInMainDotGo(ctx, debugState)
-		if err != nil {
-			return Step{}, true, fmt.Errorf("continueToFirstFrameInMainDotGo: %w", err)
-		}
-		if exited {
-			v.logger.Debug().Any("debugState", debugState).Msg("read exit signal")
-			return Step{}, true, nil
-		}
-	}
-	// if not in user code, don't build the step
-	if !v.isUserFile(debugState.SelectedGoroutine.CurrentLoc.File) {
-		return Step{}, false, nil
-	}
-
-	step, err := v.buildStep(ctx, debugState)
-	if err != nil {
-		return Step{}, true, fmt.Errorf("goroutine: %d, building step: %w", debugState.SelectedGoroutine.ID, err)
-	}
-	return step, false, nil
-}
-
-func (v *Serializer) buildStep(ctx context.Context, debugState *api.DebuggerState) (Step, error) {
+// buildStep records the state of the program, with the selected goroutine first. frames are the
+// selected goroutine's frames if the caller already has them, nil otherwise.
+func (v *Serializer) buildStep(ctx context.Context, debugState *api.DebuggerState, frames []api.Stackframe) (Step, error) {
 
 	packageVars, err := v.packageVariables(ctx)
 	if err != nil {
 		return Step{}, fmt.Errorf("package variables: %w", err)
 	}
 
-	stacktrace, err := v.userStacktrace(ctx, debugState.SelectedGoroutine.ID)
+	stacktrace, err := v.userStacktrace(ctx, debugState.SelectedGoroutine.ID, frames)
 	if err != nil {
 		return Step{}, fmt.Errorf("stacktrace: %w", err)
 	}
@@ -276,7 +222,7 @@ func (v *Serializer) buildStep(ctx context.Context, debugState *api.DebuggerStat
 	}}
 	goroutines = removeGorotine(goroutines, debugState.SelectedGoroutine)
 	for _, goroutine := range goroutines {
-		stacktrace, err := v.userStacktrace(ctx, goroutine.ID)
+		stacktrace, err := v.userStacktrace(ctx, goroutine.ID, nil)
 		if err != nil {
 			return Step{}, fmt.Errorf("goroutine: %d, stacktrace: %w", goroutine.ID, err)
 		}
@@ -344,13 +290,17 @@ func (v *Serializer) listUserGoroutines(ctx context.Context) ([]*api.Goroutine, 
 	})
 }
 
-// userStacktrace returns the frames of the goroutine that are in main.go, with their variables loaded.
-// Variables are loaded only for these frames because loading them for runtime frames
-// (gopark, selectgo, chanrecv, ...) is expensive and the frontend drops those frames anyway.
-func (v *Serializer) userStacktrace(ctx context.Context, goroutineID int64) ([]api.Stackframe, error) {
-	frames, err := v.client.Stacktrace(ctx, goroutineID, 100, 0, nil)
-	if err != nil {
-		return nil, err
+// userStacktrace returns the frames of the goroutine that are in the user's file, with their
+// variables loaded. Variables are loaded only for these frames because loading them for runtime
+// frames (gopark, selectgo, chanrecv, ...) is expensive and the frontend drops those frames anyway.
+// frames are the goroutine's frames if the caller already has them, nil otherwise.
+func (v *Serializer) userStacktrace(ctx context.Context, goroutineID int64, frames []api.Stackframe) ([]api.Stackframe, error) {
+	var err error
+	if frames == nil {
+		frames, err = v.client.Stacktrace(ctx, goroutineID, 100, 0, nil)
+		if err != nil {
+			return nil, err
+		}
 	}
 	var userFrames []api.Stackframe
 	for i, frame := range frames {
@@ -371,169 +321,18 @@ func (v *Serializer) userStacktrace(ctx context.Context, goroutineID int64) ([]a
 	return userFrames, nil
 }
 
-func (v *Serializer) isInvokingGoroutine(filePath string, line int) (bool, error) {
-	file, err := os.Open(filePath)
-	if err != nil {
-		return false, fmt.Errorf("error opening file: %w", err)
-	}
-	defer func() {
-		err := file.Close()
-		if err != nil {
-			v.logger.Error().Err(err).Msg("error closing file")
-		}
-	}()
-
-	scanner := bufio.NewScanner(file)
-	lineNumber := 0
-	for scanner.Scan() {
-		lineNumber++
-		if lineNumber == line {
-			return strings.Contains(scanner.Text(), "go "), nil
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return false, fmt.Errorf("error reading file: %w", err)
-	}
-	return false, nil
-}
-
-func (v *Serializer) continueToUserCode(ctx context.Context, debugState *api.DebuggerState) (*api.DebuggerState, bool, error) {
-	if v.isUserFile(debugState.SelectedGoroutine.CurrentLoc.File) {
-		return debugState, false, nil
-	}
-	v.logger.Debug().Msg(fmt.Sprintf("goroutine: %d, continue to user code", debugState.SelectedGoroutine.ID))
-	userCurrentLoc := debugState.SelectedGoroutine.UserCurrentLoc
-	userCurrentLocFile := userCurrentLoc.File
-	userCurrentLocLine, err := v.getNextLine(userCurrentLocFile, userCurrentLoc.Line)
-	if err != nil {
-		return nil, true, fmt.Errorf("goroutine: %d, get next line: %w", debugState.SelectedGoroutine.ID, err)
-	}
-
-	breakPointName := fmt.Sprintf("gID%dL%d", debugState.SelectedGoroutine.ID, userCurrentLocLine)
-	_, err = v.client.CreateBreakpoint(ctx, &api.Breakpoint{
-		Name: breakPointName,
-		File: userCurrentLocFile,
-		Line: userCurrentLocLine,
-		Cond: fmt.Sprintf("runtime.curg.goid == %d", debugState.SelectedGoroutine.ID),
-	})
-	if err != nil {
-		return nil, true, fmt.Errorf("goroutine: %d, create breakpoint: %s: %w", debugState.SelectedGoroutine.ID, breakPointName, err)
-	}
-
-	if breakPointName == "" {
-		return nil, true, errNoMain
-	}
-	debugState, err = v.client.Continue(ctx)
-	if err != nil {
-		return nil, true, fmt.Errorf("continue: %w", err)
-	}
-	if debugState.Exited {
-		return debugState, true, nil
-	}
-	_, err = v.client.ClearBreakpointByName(ctx, breakPointName)
-	if err != nil {
-		return nil, true, fmt.Errorf("clear breakpoint: %w", err)
-	}
-	return debugState, false, nil
-}
-
-func (v *Serializer) continueToFirstFrameInMainDotGo(ctx context.Context, debugState *api.DebuggerState) (*api.DebuggerState, bool, error) {
-	v.logger.Debug().Msg(fmt.Sprintf("goroutine: %d, continueToFirstFrameInMainDotGo", debugState.SelectedGoroutine.ID))
-	stack, err := v.client.Stacktrace(ctx, debugState.SelectedGoroutine.ID, 100, 0, nil)
-	if err != nil {
-		return nil, true, fmt.Errorf("goroutine: %d, get stacktrace: %w", debugState.SelectedGoroutine.ID, err)
-	}
-	var breakPointName string
-	for _, frame := range stack {
-		if v.isUserFile(frame.Location.File) {
-			nextLine, err := v.getNextLine(frame.Location.File, frame.Location.Line)
-			if err != nil {
-				return nil, true, fmt.Errorf("goroutine: %d, get next line: %w", debugState.SelectedGoroutine.ID, err)
-			}
-			breakPointName = fmt.Sprintf("gID%dL%d", debugState.SelectedGoroutine.ID, nextLine)
-			_, err = v.client.CreateBreakpoint(ctx, &api.Breakpoint{
-				Name: breakPointName,
-				File: frame.Location.File,
-				Line: nextLine,
-				Cond: fmt.Sprintf("runtime.curg.goid == %d", debugState.SelectedGoroutine.ID),
-			})
-			if err != nil {
-				return nil, true, fmt.Errorf("goroutine: %d, create breakpoint: %s: %w", debugState.SelectedGoroutine.ID, breakPointName, err)
-			}
-			break
-		}
-	}
-	if breakPointName == "" {
-		return nil, true, errNoMain
-	}
-	debugState, err = v.client.Continue(ctx)
-	if err != nil {
-		return nil, true, fmt.Errorf("continue: %w", err)
-	}
-	if debugState.Exited {
-		return debugState, true, nil
-	}
-	_, err = v.client.ClearBreakpointByName(ctx, breakPointName)
-	if err != nil {
-		return nil, true, fmt.Errorf("clear breakpoint: %w", err)
-	}
-	return debugState, false, nil
-}
-
-// getNextLine takes a file and line of current statement and returns the next line that has statement
-func (v *Serializer) getNextLine(filePath string, currentLine int) (int, error) {
-	file, err := os.Open(filePath)
-	if err != nil {
-		return currentLine, fmt.Errorf("error opening file: %w", err)
-	}
-	defer func() {
-		err := file.Close()
-		if err != nil {
-			v.logger.Error().Err(err).Msg("error closing file")
-		}
-	}()
-
-	scanner := bufio.NewScanner(file)
-	lineNumber := 0
-	for scanner.Scan() {
-		lineNumber++
-		if lineNumber > currentLine && strings.TrimSpace(scanner.Text()) != "" {
-			return lineNumber, nil
-		}
-	}
-	if err := scanner.Err(); err != nil {
-		return 0, fmt.Errorf("error reading file: %w", err)
-	}
-	return currentLine, nil
-}
-
-func equalLocation(loc1, loc2 api.Location) bool {
-	return loc1.File == loc2.File && loc1.Line == loc2.Line
-}
-
-func internalFunction(goroutineFile string) bool {
-	return strings.Contains(goroutineFile, "src/runtime/") ||
-		strings.Contains(goroutineFile, "/libexec/")
-}
-
 // isGoWrapper reports whether fn is the function the compiler generates for a go statement with
 // arguments, e.g. main.main.gowrap1 for `go work(1, &wg)`. It's in the user's file, on the go
 // statement's line, below the function the goroutine runs.
 func isGoWrapper(fn *api.Function) bool {
-	return fn != nil && (strings.Contains(fn.Name(), ".gowrap") || strings.Contains(fn.Name(), "·dwrap·"))
+	return fn != nil && isGoWrapperName(fn.Name())
+}
+
+func isGoWrapperName(name string) bool {
+	return strings.Contains(name, ".gowrap") || strings.Contains(name, "·dwrap·")
 }
 
 // isUserFile reports whether file is the user's program, see userFile
 func (v *Serializer) isUserFile(file string) bool {
 	return file == v.userFile
-}
-
-// goroutineInRuntime checks if the goroutine is in runtime
-// tbh I don't know if empty file means it's in runtime or not
-// this was suggested by copilot
-// anyway we need to not execute step of step out in this case as this case errors out the delve server
-func goroutineInRuntime(goroutineFile string) bool {
-	emptyFile := goroutineFile == "" // calling step out while the goroutine has CurrentLoc.File as empty string cause runtime error in delve server
-
-	return emptyFile
 }
