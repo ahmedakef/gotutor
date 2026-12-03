@@ -8,7 +8,7 @@ toolchain go1.24.0
 // replace github.com/ahmedakef/gotutor/backend/src/sandbox => ./src/sandbox
 
 require (
-	github.com/ahmedakef/gotutor v0.0.0-20250531002401-fd4e8b08b7c2
+	github.com/ahmedakef/gotutor v1.0.1-0.20261203145124-0fbc4bf97e3e
 	github.com/ahmedakef/gotutor/backend/src/sandbox v0.0.0-20250531001615-661c960e34ba
 	github.com/hashicorp/golang-lru/v2 v2.0.7
 	github.com/rs/zerolog v1.34.0
