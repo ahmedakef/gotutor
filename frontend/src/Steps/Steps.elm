@@ -6,6 +6,7 @@ import Helpers.Http as HttpHelper
 import Http
 import Json.Encode
 import Steps.Decoder exposing (..)
+import Steps.DefaultProgram as DefaultProgram
 import Task
 
 
@@ -21,12 +22,41 @@ init route savedCode =
             ( Loading, getSharedCode id )
 
         ( _, Just code ) ->
-            ( Success (StepsState Edit emptyExecutionResponse 0 code Nothing (Scroll 0 0) Nothing Nothing Nothing { showOnlyExportedFields = True, showMemoryAddresses = False }), Cmd.none )
+            if sameProgram code DefaultProgram.sourceCode then
+                -- the user came back to the default program, its steps are ready
+                defaultProgram
+
+            else
+                -- the user came back to their own program, it runs when they press Visualize
+                ( Success (initialState Edit code), Cmd.none )
 
         _ ->
-            -- the steps are fetched once the source code arrives: if they arrived first, the
-            -- source code arriving would look like an edit and get saved as the user's code
-            ( Loading, getInitSourceCode )
+            defaultProgram
+
+
+{-| The default program with its steps, which are generated ahead of time.
+-}
+defaultProgram : ( State, Cmd Msg )
+defaultProgram =
+    ( Success (initialState View DefaultProgram.sourceCode), getInitSteps )
+
+
+{-| The state the page starts in once it knows which program to show.
+-}
+initialState : Mode -> String -> StepsState
+initialState mode sourceCode =
+    StepsState mode emptyExecutionResponse 0 sourceCode Nothing (Scroll 0 0) Nothing Nothing Nothing { showOnlyExportedFields = True, showMemoryAddresses = False }
+
+
+{-| Whether two programs are the same, ignoring the whitespace around them and line endings.
+-}
+sameProgram : String -> String -> Bool
+sameProgram a b =
+    let
+        normalize =
+            String.replace "\u{000D}\n" "\n" >> String.trim
+    in
+    normalize a == normalize b
 
 
 
@@ -83,7 +113,6 @@ type alias Scroll =
 
 type Msg
     = GotExecutionResponse (Result String ExecutionResponse)
-    | GotSourceCode (Result Http.Error String)
     | GotExampleSourceCode (Result Http.Error String)
     | GotFmt (Result String FmtResponse)
     | GotShareID (Result Http.Error String)
@@ -139,14 +168,6 @@ getInitSteps =
     Http.get
         { url = "initialProgram/steps.json"
         , expect = HttpHelper.expectJson GotExecutionResponse executionResponseDecoder
-        }
-
-
-getInitSourceCode : Cmd Msg
-getInitSourceCode =
-    Http.get
-        { url = "initialProgram/main.txt"
-        , expect = Http.expectString GotSourceCode
         }
 
 
@@ -340,14 +361,6 @@ update msg state env =
                                 _ ->
                                     ( Success { successState | mode = Edit, errorMessage = Just ("Error while getting execution steps: " ++ err) }, Cmd.none )
 
-                GotSourceCode sourceCodeResult ->
-                    case sourceCodeResult of
-                        Ok sourceCode ->
-                            ( Success { successState | sourceCode = sourceCode, errorMessage = Nothing, programError = Nothing }, Cmd.none )
-
-                        Err err ->
-                            ( Failure ("Error while reading program source code: " ++ HttpHelper.errorToString err), Cmd.none )
-
                 GotExampleSourceCode sourceCodeResult ->
                     case sourceCodeResult of
                         Ok sourceCode ->
@@ -433,18 +446,10 @@ update msg state env =
 
         Loading ->
             case msg of
-                GotSourceCode sourceCodeResult ->
-                    case sourceCodeResult of
-                        Ok sourceCode ->
-                            ( Success (StepsState View emptyExecutionResponse 0 sourceCode Nothing (Scroll 0 0) Nothing Nothing Nothing { showOnlyExportedFields = True, showMemoryAddresses = False }), getInitSteps )
-
-                        Err err ->
-                            ( Failure ("Error while reading program source code: " ++ HttpHelper.errorToString err), Cmd.none )
-
                 GotSharedCode sharedCodeResult ->
                     case sharedCodeResult of
                         Ok sharedCode ->
-                            ( Success (StepsState WaitingSteps emptyExecutionResponse 0 sharedCode Nothing (Scroll 0 0) Nothing Nothing Nothing { showOnlyExportedFields = True, showMemoryAddresses = False }), getSteps sharedCode env )
+                            ( Success (initialState WaitingSteps sharedCode), getSteps sharedCode env )
 
                         Err err ->
                             ( Failure ("Error while loading shared source code: " ++ HttpHelper.errorToString err), Cmd.none )
