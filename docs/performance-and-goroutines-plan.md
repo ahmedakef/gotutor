@@ -3,7 +3,7 @@
 | # | Approach | Status |
 |---|----------|--------|
 | 1 | Pre-warm the Go build cache in the image + timing logs | Implemented |
-| 2 | Breakpoint on every user line, then `Continue` (real goroutine tracing) | **Deferred** |
+| 2 | Breakpoint on every statement, then `Continue` (real goroutine tracing) | Implemented, the default tracer |
 | 3 | Make `buildStep` cheaper (user goroutines, user frames, main package vars only) | Implemented |
 | 4 | Drop duplicate stdout/stderr bytes from the response | Implemented |
 | 5 | Frontend "running" badge + regenerated example steps | Implemented |
@@ -11,9 +11,9 @@
 ## How a request works today
 A `/GetExecutionSteps` request goes through these steps:
 
-1. The backend runs `docker run ahmedakef/gotutor debug /data/main.go` (`backend/src/controller/controller.go`).
+1. The backend runs `docker run ahmedakef/gotutor debug --tracer breakpoints /data/main.go` (`backend/src/controller/controller.go`).
 2. Inside the container, `dlv.Build` compiles the program with `-gcflags all=-N -l` (`dlv/build.go`; delve `pkg/gobuild/gobuild.go`). The container is new on every request and is limited to `--cpus 1`, so the Go build cache always starts empty. The whole std dependency tree (`fmt`, `runtime`, `sync`, `time`, …) gets recompiled without optimizations on every request.
-3. `serialize.ExecutionSteps` (`serialize/serialize.go`) only follows **the main goroutine**:
+3. `serialize.ExecutionSteps` (`serialize/serialize.go`) only followed **the main goroutine** (now the `stepping` tracer, see section 2):
    - It picks `debugState.SelectedGoroutine` once and stays on it.
    - It steps over `go …` lines with `Next`.
    - Spawned goroutines are never stepped through. They only show up as snapshots in the side panel.
@@ -32,35 +32,45 @@ In the final stage of the `Dockerfile`, run `go build -gcflags='all=-N -l' std`.
 
 If the container is ever made `--read-only`, point `GOCACHE` at a copy on tmpfs or keep the cache writable.
 
-## 2. Breakpoint on every user line, then Continue (Deferred)
-Rewrite `serialize.ExecutionSteps` and delete the Step/StepOut machinery: `goToNextLine`, `continueToUserCode`, `continueToFirstFrameInMainDotGo`, `isInvokingGoroutine`, `getNextLine`, `goroutineInRuntime`, and `advance_in_multiple_goroutines.go`.
+## 2. Breakpoint on every statement, then Continue (Implemented)
+`serialize/breakpoints.go` is a second tracer next to the stepping one, which moved unchanged to `serialize/stepping.go`. `gotutor --tracer breakpoints|stepping` picks one, `breakpoints` by default. The backend passes the `_tracer` constant from `backend/src/controller/controller.go`, so going back to the stepping tracer is a one-line change there. The dead multi-goroutine stepping code (`advance_in_multiple_goroutines.go`) is deleted.
 
-The new loop:
-1. Keep the existing `main.main` breakpoint and the first `Continue`. This skips `init` code, same as today.
-2. For every line in `main.go`, call `CreateBreakpoint{File, Line}`. Ignore delve's "could not find statement" error. Delve resolves each line to the right PC on its own: it skips function prologues and the auto-generated `gowrap` / `·dwrap·` wrappers (delve `pkg/proc/bininfo.go` `FindFileLocation`).
-3. Loop until the program exits, the step limit is hit, or the context is cancelled:
-   - Call `Continue`.
-   - The goroutine that hit the breakpoint is `debugState.SelectedGoroutine`. Record a step for it, putting it first in the list.
-   - The frontend already takes the current line from the first goroutine's first user frame.
-4. If the program stops somewhere other than one of our line breakpoints (delve's built-in `unrecovered-panic` / `runtime-fatal-throw`), record one step if that goroutine has a user frame, so the panic site is shown. Then continue.
+How it works:
+1. Stop at the `main.main` breakpoint, like the stepping tracer, so `init` code isn't traced.
+2. Put breakpoints on:
+   - **Every line of the user's file**, with `CreateBreakpoint{File, Line}`. Delve picks the first statement of the line in each function, after the prologue.
+   - **Every other statement start** in the binary's DWARF line table (`serialize/statements.go`), the `is_stmt` addresses. A `for i := …; i < n; i++` header has three statements and only the first gets a line breakpoint, so without these the header shows only on the first pass. The statements on a function's first line are skipped: they're the prologue and the stack growth check.
+   - **The instruction after each call** that isn't into the runtime, found by disassembling the user's functions. The caller's line then shows again when the call returns, like it does with Step: in `x := f()` the assignment happens after f's last line.
 
-Run the traced program with `GOMAXPROCS=1`, set with `os.Setenv` in `dlv.RunServerAndGetClient` before `server.Run`:
-- Only one goroutine runs user code at a time, so two goroutines can't hit breakpoints at once and lose a step.
-- The interleaving is easier for learners to follow.
-- Go 1.24 ignores the `--cpus 1` cgroup limit when it picks GOMAXPROCS, so without this the value would depend on the host's CPU count.
+   All the extra addresses go into one breakpoint (`Addrs`). The binary's addresses are shifted by how far the program moved when it was loaded (macOS builds position-independent executables).
+3. `Continue` in a loop. The goroutine that stopped is `SelectedGoroutine`; its step lists it first.
+   - Skip the stop when that goroutine's last step has the same line, function and stack depth: a line can have several breakpoints.
+   - Skip the functions the compiler generates for `go f(x)` (`main.main.gowrap1`), which are on the go statement's line.
+   - The only stops outside the user's file are delve's `unrecovered-panic` and `runtime-fatal-throw` breakpoints. They record where the user's code was, unless that's the goroutine's last step already.
+4. Run the program with `GOMAXPROCS=1` (`Tracer.ProgramEnv`), so one goroutine runs at a time: two goroutines can't stop at breakpoints together (delve reports one), and their turns are easier to follow.
 
-What this would give:
-- Goroutines are traced line by line in the order the scheduler actually runs them.
-- Stdlib callbacks into user code are traced too (`sort.Slice` less funcs, HTTP handlers).
-- Each step costs a single `Continue`.
+Results on macOS for the examples, steps and the whole `gotutor debug` time:
 
-Known gap: delve sets one breakpoint PC per line, so a `for i := …; i < n; i++` header only shows on the first pass. One possible fix is to read the binary's `debug/dwarf` line table and add `Addr` breakpoints at the other `is_stmt` PCs on that line in the same function.
+| Example | Stepping | Breakpoints |
+|---------|---------:|------------:|
+| `example/main.go` | 16, 4.2s | 32, 4.4s |
+| fib | 19, 2.1s | 19, 1.5s |
+| goroutines | 27, 3.5s | 35, 3.8s |
+| sieve | 28, 3.1s | 103, 6.3s |
+| pi | 26, 2.8s | 38, 3.1s |
+| http | 14, 2.9s | 16, 2.5s |
+| tree | 214, 17.0s | 369, 21.6s |
 
-Tests to add along with it:
-- **Sequential program:** the line sequence is exactly as expected.
-- **WaitGroup workers:** some steps have an active goroutine other than #1, and those steps land inside the worker function.
-- **Channels + select:** both goroutines appear as active.
-- **Panic:** the last step points at the panic line.
+- The main goroutine's steps are the same with both tracers, except in http and tree where the stepping tracer shows a line twice after some calls return.
+- The extra steps are the other goroutines'. A step costs less than with the stepping tracer, but concurrent programs have more of them.
+- Programs the stepping tracer can't trace now work: a panic followed by a line without code, `recover`, a deadlock (it crashed gotutor), and `algo := f()` (it looked like a go statement, so `f`'s body was skipped).
+
+Limitations:
+- With `GOMAXPROCS=1`, and delve turning off asynchronous preemption, a goroutine that loops without calling a function never lets the others run, e.g. busy-waiting on a flag. The trace stops at the step or time limit.
+- The scheduler can switch goroutines at different points between runs: the debugger's pauses let real time pass.
+- Without the binary (`gotutor connect`), only the line breakpoints are set: loop headers show on their first pass only, and returning from a call doesn't show the caller's line again.
+
+Tests (`serialize/serialize_test.go`): the shared tests run on both tracers, including the exact line sequence of a loop that calls a function. `TestBreakpointsTracer` covers WaitGroup workers, select over two goroutines, `algo := pick()`, a panic, `recover` and a deadlock, with programs in `serialize/testdata`.
 
 ## 3. Make `buildStep` cheaper (Implemented)
 Changes:

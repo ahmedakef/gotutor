@@ -11,7 +11,7 @@ https://gotutor.dev/
 
 ## Features
 
-- Capture running Goroutines and its stack frames state at each Go statement of the main Goroutine.
+- Capture the state of every goroutine (status, stack frames and variables) at each Go statement any goroutine runs.
 - Interactive online Debugging tool: https://gotutor.dev/.
 
 ## Architecture
@@ -21,11 +21,16 @@ The project is split into three components:
 - frontend: the frontend of https://gotutor.dev/ which is build using [elm-lang](https://elm-lang.org/) (exists under `frontend/`)
 
 ## Limitations
-Currently, the project has limitations when handling multiple goroutines. When using `next` or `step` on a single goroutine, all goroutines progress, making it difficult to capture the state of other goroutines. This issue is documented in [Delve Issue #1529](https://github.com/go-delve/delve/issues/1529).
-Attempts to create a client for each goroutine and step through them individually have been unsuccessful and have caused runtime errors in the Delve server.
+gotutor traces a program by putting a breakpoint on every statement and recording a step each time a goroutine stops at one (the default `--tracer breakpoints`). The program runs with `GOMAXPROCS=1`, so one goroutine runs at a time:
+- A goroutine that loops without calling any function, e.g. busy-waiting on a flag another goroutine sets, never lets the other goroutines run. The trace then stops at the step or time limit.
+- The points where the scheduler switches goroutines can differ between runs.
+
+A trace stops after 1000 steps or 50 seconds and shows what it recorded until then.
+
+The previous tracer, `--tracer stepping`, follows only the main goroutine with delve's `step` and `next`: other goroutines progress meanwhile without being traced ([Delve Issue #1529](https://github.com/go-delve/delve/issues/1529)).
 
 ## Usage
-the commands follow `dlv` cli terminology
+the commands follow `dlv` cli terminology. They all take `--tracer breakpoints` (the default, traces every goroutine) or `--tracer stepping` (the previous tracer, follows only the main goroutine).
 
 ### exec
 ```
