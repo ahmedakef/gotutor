@@ -584,11 +584,10 @@ goroutinesView config goroutinesData =
                     , Tw.pt_3
                     ]
                 ]
-                -- the first goroutine is the one executing the highlighted line
-                (List.indexedMap
-                    (\index goroutineData ->
+                (List.map
+                    (\goroutineData ->
                         ( String.fromInt goroutineData.goroutine.id
-                        , goroutineView config (index == 0) goroutineData
+                        , goroutineView config goroutineData
                         )
                     )
                     goroutines
@@ -596,8 +595,8 @@ goroutinesView config goroutinesData =
             ]
 
 
-goroutineView : Config -> Bool -> GoroutinesData -> Html Msg
-goroutineView config isRunning goroutineData =
+goroutineView : Config -> GoroutinesData -> Html Msg
+goroutineView config goroutineData =
     div
         [ css
             [ Styles.card
@@ -607,11 +606,6 @@ goroutineView config isRunning goroutineData =
             , Tw.gap_3
             , Tw.p_3
             , Tw.min_w_0
-            , if isRunning then
-                Css.batch [ Tw.border_color Tw.transparent, Tw.ring_2, Tw.ring_color Tw.emerald_500 ]
-
-              else
-                Css.batch []
             ]
         ]
         [ img
@@ -620,13 +614,13 @@ goroutineView config isRunning goroutineData =
             , css [ Tw.absolute, Tw.w_10, Tw.h_10, Css.top (Css.rem -1), Css.left (Css.rem -0.75) ]
             ]
             []
-        , goroutineInfoView isRunning goroutineData
+        , goroutineInfoView goroutineData
         , stackView config (goroutineData.stacktrace |> filterUserFrames)
         ]
 
 
-goroutineInfoView : Bool -> GoroutinesData -> Html Msg
-goroutineInfoView isRunning goroutineData =
+goroutineInfoView : GoroutinesData -> Html Msg
+goroutineInfoView goroutineData =
     let
         gInfo =
             if goroutineData.goroutine.id == 1 then
@@ -635,34 +629,26 @@ goroutineInfoView isRunning goroutineData =
             else
                 "Goroutine #" ++ String.fromInt goroutineData.goroutine.id
 
-        pill =
-            Css.batch
-                [ Tw.inline_flex
-                , Tw.items_center
-                , Tw.gap_1_dot_5
-                , Tw.rounded_full
-                , Tw.px_2
-                , Tw.py_0_dot_5
-                , Tw.text_xs
-                , Tw.font_medium
-                , Tw.whitespace_nowrap
-                ]
-
         statusBadge =
-            if isRunning then
-                span [ css [ pill, Tw.bg_color Tw.emerald_50, Tw.text_color Tw.emerald_700 ] ]
-                    [ span [ css [ Tw.w_1_dot_5, Tw.h_1_dot_5, Tw.rounded_full, Tw.bg_color Tw.emerald_500 ] ] []
-                    , text "running"
-                    ]
-
-            else if String.isEmpty goroutineData.status then
+            if String.isEmpty goroutineData.status then
                 text ""
 
             else
-                -- the same words a panic's stack trace uses, e.g. "chan receive" or "sleep"
+                -- the same words a panic's stack trace uses, e.g. "running", "chan receive" or "sleep"
                 span
                     [ title ("What the goroutine is doing: " ++ goroutineData.status)
-                    , css [ pill, Tw.bg_color Tw.slate_100, Tw.text_color Tw.slate_600 ]
+                    , css
+                        [ Tw.inline_flex
+                        , Tw.items_center
+                        , Tw.rounded_full
+                        , Tw.px_2
+                        , Tw.py_0_dot_5
+                        , Tw.text_xs
+                        , Tw.font_medium
+                        , Tw.whitespace_nowrap
+                        , Tw.bg_color Tw.slate_100
+                        , Tw.text_color Tw.slate_600
+                        ]
                     ]
                     [ text goroutineData.status ]
 
