@@ -56,8 +56,9 @@ func (c *Controller) GetExecutionSteps(ctx context.Context, sourceCode string) (
 		c.logger.Err(err).Msg("failed to increment call counter")
 	}
 
-	// check if the request is already in the cache
-	cachedResponse, ok := c.cache.Get(sourceCode)
+	// check if the request is already in the cache, programs that only differ in formatting share a trace
+	key := cacheKey(sourceCode)
+	cachedResponse, ok := c.cache.Get(key)
 	if ok {
 		c.logger.Info().Msg("cache hit")
 		return cachedResponse, nil
@@ -140,7 +141,7 @@ func (c *Controller) GetExecutionSteps(ctx context.Context, sourceCode string) (
 	response.StdOutBytes = nil
 	response.StdErrBytes = nil
 
-	c.cache.Set(sourceCode, response)
+	c.cache.Set(key, response)
 	return response, nil
 }
 
