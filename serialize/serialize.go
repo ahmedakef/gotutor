@@ -207,7 +207,7 @@ func (v *Serializer) buildStep(ctx context.Context, debugState *api.DebuggerStat
 		return Step{}, fmt.Errorf("package variables: %w", err)
 	}
 
-	stacktrace, err := v.userStacktrace(ctx, debugState.SelectedGoroutine.ID, frames)
+	selected, err := v.goroutineData(ctx, debugState.SelectedGoroutine, frames)
 	if err != nil {
 		return Step{}, fmt.Errorf("stacktrace: %w", err)
 	}
@@ -217,31 +217,45 @@ func (v *Serializer) buildStep(ctx context.Context, debugState *api.DebuggerStat
 		return Step{}, fmt.Errorf("list user goroutines: %w", err)
 	}
 
-	goroutinesData := []GoRoutineData{{ // we want to make the current goroutine the first one
-		Goroutine:  debugState.SelectedGoroutine,
-		Stacktrace: stacktrace,
-		Status:     v.goroutineStatus(ctx, debugState.SelectedGoroutine),
-	}}
+	goroutinesData := []GoRoutineData{selected} // we want to make the current goroutine the first one
 	goroutines = removeGorotine(goroutines, debugState.SelectedGoroutine)
 	for _, goroutine := range goroutines {
-		stacktrace, err := v.userStacktrace(ctx, goroutine.ID, nil)
+		data, err := v.goroutineData(ctx, goroutine, nil)
 		if err != nil {
 			return Step{}, fmt.Errorf("goroutine: %d, stacktrace: %w", goroutine.ID, err)
 		}
 		// the frontend only shows goroutines that are running user code
-		if len(stacktrace) == 0 {
+		if len(data.Stacktrace) == 0 {
 			continue
 		}
-		goroutinesData = append(goroutinesData, GoRoutineData{
-			Goroutine:  goroutine,
-			Stacktrace: stacktrace,
-			Status:     v.goroutineStatus(ctx, goroutine),
-		})
+		goroutinesData = append(goroutinesData, data)
 	}
 
 	return Step{
 		PackageVariables: packageVars,
 		GoroutinesData:   goroutinesData,
+	}, nil
+}
+
+// goroutineData describes the goroutine g for a step. frames is its whole stack trace, or nil to
+// load it.
+func (v *Serializer) goroutineData(ctx context.Context, g *api.Goroutine, frames []api.Stackframe) (GoRoutineData, error) {
+	if frames == nil {
+		var err error
+		frames, err = v.client.Stacktrace(ctx, g.ID, 100, 0, nil)
+		if err != nil {
+			return GoRoutineData{}, err
+		}
+	}
+	stacktrace, err := v.userStacktrace(ctx, g.ID, frames)
+	if err != nil {
+		return GoRoutineData{}, err
+	}
+	return GoRoutineData{
+		Goroutine:        g,
+		Stacktrace:       stacktrace,
+		Status:           v.goroutineStatus(ctx, g),
+		WaitingOnChannel: v.waitingOnChannel(ctx, g, frames),
 	}, nil
 }
 

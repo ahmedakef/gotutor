@@ -34,6 +34,7 @@ type alias FmtResponse =
     { body : String
     }
 
+
 fmtResponseDecoder : Decoder FmtResponse
 fmtResponseDecoder =
     map FmtResponse
@@ -43,6 +44,7 @@ fmtResponseDecoder =
 type alias FixCodeResponse =
     { fixedCode : String
     }
+
 
 fixCodeResponseDecoder : Decoder FixCodeResponse
 fixCodeResponseDecoder =
@@ -105,6 +107,7 @@ type alias GoroutinesData =
     { goroutine : Goroutine
     , stacktrace : List StackFrame
     , status : String -- what the goroutine is doing, e.g. "running" or "chan receive"; empty in older steps
+    , waitingOnChannel : Int -- the address of the channel it waits on, the base of the channel variables; 0 if none
     }
 
 
@@ -217,9 +220,11 @@ stacktraceDecoder =
                             \line ->
                                 Field.require "function"
                                     (functionDecoder
-                                        |> Json.Decode.maybe -- didn't work, don't know why
+                                        |> Json.Decode.maybe
+                                        -- didn't work, don't know why
                                         |> Json.Decode.map (Maybe.withDefault { name = "", value = 0, type_ = 0, goType = 0, optimized = False })
-                                    ) <|
+                                    )
+                                <|
                                     \function ->
                                         Field.require "Locals" (maybe (list variableDecoder)) <|
                                             \locals ->
@@ -256,11 +261,12 @@ stepDecoder =
 
 goroutinesDataDecoder : Decoder GoroutinesData
 goroutinesDataDecoder =
-    map3 GoroutinesData
+    map4 GoroutinesData
         (field "Goroutine" goroutineDecoder)
         -- a goroutine without frames has "Stacktrace": null
         (field "Stacktrace" (nullable stacktraceDecoder |> map (Maybe.withDefault [])))
         (maybe (field "Status" string) |> map (Maybe.withDefault ""))
+        (maybe (field "WaitingOnChannel" int) |> map (Maybe.withDefault 0))
 
 
 stepsDecoder : Decoder (List Step)

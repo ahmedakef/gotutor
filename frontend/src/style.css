@@ -165,6 +165,11 @@ pre.elmsh {
     content: "🔥";
 }
 
+.elmsh-del:before {
+    content: "⏸";
+    color: #c2410c;
+}
+
 /* code editor: a transparent textarea on top of the highlighted code */
 
 .code-container {
@@ -282,8 +287,9 @@ pre.elmsh {
     box-shadow: inset 2px 0 0 var(--brand-bright);
 }
 
+/* a line some goroutine waits on, e.g. receiving from a channel */
 .elmsh-del {
-    background: #ffecec;
+    background: #ffedd5;
 }
 
 .elmsh-comm {

@@ -24,6 +24,10 @@ type GoRoutineData struct {
 	// Status says what the goroutine is doing, in the words of a panic's stack trace: "running",
 	// "runnable", or what it waits for, e.g. "chan receive"
 	Status string
+	// WaitingOnChannel is the address of the channel the goroutine waits to receive from or send
+	// on, 0 when it isn't waiting on a channel. It's the Base of the channel variables that point
+	// to that channel, so the frontend can name it.
+	WaitingOnChannel uint64 `json:"WaitingOnChannel,omitempty"`
 }
 
 type Step struct {
