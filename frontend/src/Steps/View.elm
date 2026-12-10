@@ -13,6 +13,7 @@ import Icons
 import Json.Decode as Json
 import Steps.Decoder exposing (..)
 import Steps.Steps exposing (..)
+import Steps.Waiting as Waiting exposing (Waiting)
 import Styles
 import SyntaxHighlight as SH
 import Tailwind.Breakpoints as Bp
@@ -245,6 +246,14 @@ codeView state =
 
             else
                 Maybe.map (\_ -> SH.Highlight) state.highlightedLine
+
+        -- the lines goroutines wait on, marked with ⏸ unless the step's line is there too
+        markWaitingLines code =
+            state.lastStep
+                |> Maybe.map (.goroutinesData >> Waiting.waitingLines)
+                |> Maybe.withDefault []
+                |> List.filter (\line -> line /= currentLine)
+                |> List.foldl (\line -> SH.highlightLines (Just SH.Del) (line - 1) line) code
     in
     div
         [ css
@@ -272,6 +281,7 @@ codeView state =
             [ case state.mode of
                 View ->
                     SH.go state.sourceCode
+                        |> Result.map markWaitingLines
                         |> Result.map (SH.highlightLines highlightModeHighlightedLine (highlightedLine - 1) highlightedLine)
                         |> Result.map (SH.highlightLines (Just SH.Add) (currentLine - 1) currentLine)
                         |> Result.map (SH.toBlockHtml (Just 1))
@@ -460,6 +470,7 @@ statePane state =
             , globalsView state.config state.packageVars
             , goroutinesView
                 state.config
+                state.packageVars
                 (state.lastStep
                     |> Maybe.map .goroutinesData
                     |> Maybe.withDefault []
@@ -549,8 +560,8 @@ globalsView config vars =
             ]
 
 
-goroutinesView : Config -> List GoroutinesData -> Html Msg
-goroutinesView config goroutinesData =
+goroutinesView : Config -> List Variable -> List GoroutinesData -> Html Msg
+goroutinesView config globals goroutinesData =
     let
         note =
             if List.length goroutinesData >= 100 then
@@ -587,7 +598,7 @@ goroutinesView config goroutinesData =
                 (List.map
                     (\goroutineData ->
                         ( String.fromInt goroutineData.goroutine.id
-                        , goroutineView config goroutineData
+                        , goroutineView config (Waiting.waiting globals goroutines goroutineData) goroutineData
                         )
                     )
                     goroutines
@@ -595,8 +606,8 @@ goroutinesView config goroutinesData =
             ]
 
 
-goroutineView : Config -> GoroutinesData -> Html Msg
-goroutineView config goroutineData =
+goroutineView : Config -> Maybe Waiting -> GoroutinesData -> Html Msg
+goroutineView config waiting goroutineData =
     div
         [ css
             [ Styles.card
@@ -614,13 +625,13 @@ goroutineView config goroutineData =
             , css [ Tw.absolute, Tw.w_10, Tw.h_10, Css.top (Css.rem -1), Css.left (Css.rem -0.75) ]
             ]
             []
-        , goroutineInfoView goroutineData
+        , goroutineInfoView waiting goroutineData
         , stackView config (goroutineData.stacktrace |> filterUserFrames)
         ]
 
 
-goroutineInfoView : GoroutinesData -> Html Msg
-goroutineInfoView goroutineData =
+goroutineInfoView : Maybe Waiting -> GoroutinesData -> Html Msg
+goroutineInfoView waiting goroutineData =
     let
         gInfo =
             if goroutineData.goroutine.id == 1 then
@@ -636,7 +647,14 @@ goroutineInfoView goroutineData =
             else
                 -- the same words a panic's stack trace uses, e.g. "running", "chan receive" or "sleep"
                 span
-                    [ title ("What the goroutine is doing: " ++ goroutineData.status)
+                    [ title
+                        (case waiting of
+                            Just w ->
+                                goroutineData.status ++ ": " ++ w.explanation
+
+                            Nothing ->
+                                "What the goroutine is doing: " ++ goroutineData.status
+                        )
                     , css
                         [ Tw.inline_flex
                         , Tw.items_center
@@ -646,11 +664,55 @@ goroutineInfoView goroutineData =
                         , Tw.text_xs
                         , Tw.font_medium
                         , Tw.whitespace_nowrap
-                        , Tw.bg_color Tw.slate_100
-                        , Tw.text_color Tw.slate_600
+                        , case waiting of
+                            -- waiting goroutines stand out, in the color of the lines they wait on
+                            Just _ ->
+                                Css.batch [ Tw.bg_color Tw.orange_100, Tw.text_color Tw.orange_800 ]
+
+                            Nothing ->
+                                Css.batch [ Tw.bg_color Tw.slate_100, Tw.text_color Tw.slate_600 ]
                         ]
                     ]
                     [ text goroutineData.status ]
+
+        waitingLine =
+            case waiting of
+                Just w ->
+                    let
+                        channel =
+                            case w.channel of
+                                Just name ->
+                                    [ text " ", code [ css [ Styles.mono ] ] [ text name ] ]
+
+                                Nothing ->
+                                    []
+
+                        sentence =
+                            case w.line of
+                                Just line ->
+                                    "⏸ Waiting on line " ++ String.fromInt line ++ " " ++ w.what
+
+                                Nothing ->
+                                    "⏸ Waiting " ++ w.what
+
+                        hover =
+                            case w.line of
+                                Just line ->
+                                    [ onMouseEnter (Highlight line), onMouseLeave (Unhighlight line) ]
+
+                                Nothing ->
+                                    []
+                    in
+                    p
+                        ([ title w.explanation
+                         , css [ Tw.text_xs, Tw.text_color Tw.orange_800, Tw.cursor_default ]
+                         ]
+                            ++ hover
+                        )
+                        (text sentence :: channel)
+
+                Nothing ->
+                    text ""
 
         startedAt =
             case goroutineData.goroutine.goStatementLoc of
@@ -674,6 +736,7 @@ goroutineInfoView goroutineData =
             [ h3 [ css [ Tw.text_sm, Tw.font_semibold, Tw.text_color Tw.slate_900 ] ] [ text gInfo ]
             , statusBadge
             ]
+        , waitingLine
         , startedAt
         ]
 

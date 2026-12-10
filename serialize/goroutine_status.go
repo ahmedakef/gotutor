@@ -2,6 +2,7 @@ package serialize
 
 import (
 	"context"
+	"strconv"
 
 	"github.com/go-delve/delve/service/api"
 )
@@ -61,4 +62,36 @@ func (v *Serializer) loadRuntimeStrings(ctx context.Context, array string) ([]st
 		values[i] = s.Value
 	}
 	return values, nil
+}
+
+// waitingOnChannel returns the address of the channel g is blocked on, receiving or sending, or 0.
+// The runtime's chanrecv and chansend, which g is parked in, get the channel as their argument c.
+func (v *Serializer) waitingOnChannel(ctx context.Context, g *api.Goroutine, frames []api.Stackframe) uint64 {
+	if g.Status&^_Gscan != _Gwaiting {
+		return 0
+	}
+	for i, frame := range frames {
+		if frame.Function == nil {
+			continue
+		}
+		switch frame.Function.Name() {
+		case "runtime.chanrecv", "runtime.chansend":
+		default:
+			continue
+		}
+		scope := api.EvalScope{GoroutineID: g.ID, Frame: i}
+		c, err := v.client.EvalVariable(ctx, scope, "c", api.LoadConfig{})
+		if err != nil {
+			v.logger.Debug().Err(err).Int64("goroutine", g.ID).Msg("read the channel a goroutine waits on")
+			return 0
+		}
+		// c is a *hchan: its value is the address it points to
+		addr, err := strconv.ParseUint(c.Value, 0, 64)
+		if err != nil {
+			v.logger.Debug().Err(err).Str("value", c.Value).Msg("parse the channel's address")
+			return 0
+		}
+		return addr
+	}
+	return 0
 }

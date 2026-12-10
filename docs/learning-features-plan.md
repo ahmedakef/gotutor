@@ -5,7 +5,7 @@ Three changes that make a trace easier to follow for someone learning Go. The pi
 | # | Feature | Where | Status |
 |---|---------|-------|--------|
 | 1 | Mark the values the last step changed | Frontend only | Planned |
-| 2 | Explain why a goroutine is waiting | Frontend first, backend later | Planned |
+| 2 | Explain why a goroutine is waiting | Frontend and backend | Implemented, except the deadlock message |
 | 3 | Show what a pointer points to | Frontend only | Planned |
 
 Suggested order: 1, then 3, then 2. Feature 1 is the smallest and 3 reuses its code for walking variables.
@@ -34,7 +34,9 @@ All the data is already in the trace, so this is frontend only (`frontend/src/St
 - Moving the slider backwards or jumping: compare with the step just before the current one, not with the step you came from. The mark always means "what this line did".
 - Loop variables in Go 1.22+ are new on each iteration but have the same name and path. They count as the same variable, which is what a learner expects.
 
-## 2. Explain why a goroutine is waiting
+## 2. Explain why a goroutine is waiting (Implemented)
+Both phases below are in: the frontend's explanations are in `frontend/src/Steps/Waiting.elm`, and `serialize` records `WaitingOnChannel`. Waiting goroutines and their lines are orange rather than amber, because amber is already the color of the line you hover (🔥). The explanation is the badge's and the sentence's tooltip. Not done yet: the deadlock message.
+
 
 ### Problem
 The status badge now says what a goroutine is doing, e.g. "chan receive", "sleep", "semacquire" or "select". Those are the runtime's words. A learner doesn't know what "semacquire" means, or where in their code the goroutine is stuck.

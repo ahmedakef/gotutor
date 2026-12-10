@@ -302,6 +302,21 @@ func main() {
 			if line := receiver.Goroutine.GoStatementLoc.Line; line != 14 {
 				t.Errorf("want the receiving goroutine to be started on line 14, got %d", line)
 			}
+			// the frontend names the channel by finding the variable that points to it
+			var ch uint64
+			for _, frame := range receiver.Stacktrace {
+				for _, arg := range frame.Arguments {
+					if arg.Name == "ch" {
+						ch = arg.Base
+					}
+				}
+			}
+			if ch == 0 || receiver.WaitingOnChannel != ch {
+				t.Errorf("want the receiving goroutine to wait on ch at %#x, got %#x", ch, receiver.WaitingOnChannel)
+			}
+			if got := last.GoroutinesData[0].WaitingOnChannel; got != 0 {
+				t.Errorf("want the running goroutine to wait on no channel, got %#x", got)
+			}
 		})
 	}
 }
