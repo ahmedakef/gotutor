@@ -112,6 +112,12 @@ details[open] > summary::before {
     transform: translateY(-0.25em) rotate(45deg);
 }
 
+/* hide a closed details' content from layout too, so a pointer's arrow can tell that the row it
+   points to isn't shown: Chrome still gives that content a size */
+details:not([open]) > :not(summary) {
+    display: none;
+}
+
 details.leaf > summary {
     cursor: default;
 }

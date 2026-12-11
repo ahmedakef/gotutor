@@ -12,9 +12,12 @@ import Html.Styled.Keyed as Keyed
 import Icons
 import Json.Decode as Json
 import Steps.Decoder exposing (..)
+import Steps.Pointers as Pointers exposing (Pointee(..))
 import Steps.Steps exposing (..)
 import Steps.Waiting as Waiting exposing (Waiting)
 import Styles
+import Svg
+import Svg.Attributes as SvgAttr
 import SyntaxHighlight as SH
 import Tailwind.Breakpoints as Bp
 import Tailwind.Theme as Tw
@@ -107,6 +110,7 @@ type alias VisualizeState =
     , flashMessage : Maybe String
     , config : Config
     , stopReason : Maybe String
+    , pointing : Maybe Pointing
     }
 
 
@@ -148,10 +152,11 @@ stateToVisualize stepsState =
             , flashMessage = stepsState.errorMessage
             , config = stepsState.config
             , stopReason = stepsState.executionResponse.stopReason
+            , pointing = stepsState.pointing
             }
 
         Nothing ->
-            VisualizeState lastStep "" "" "" [] stepsState.sourceCode stepsState.scroll Nothing Nothing stepsState.mode stepsState.errorMessage stepsState.config stepsState.executionResponse.stopReason
+            VisualizeState lastStep "" "" "" [] stepsState.sourceCode stepsState.scroll Nothing Nothing stepsState.mode stepsState.errorMessage stepsState.config stepsState.executionResponse.stopReason stepsState.pointing
 
 
 filterUserFrames : List StackFrame -> List StackFrame
@@ -445,6 +450,20 @@ exampleSelector =
 
 statePane : VisualizeState -> Html Msg
 statePane state =
+    let
+        goroutines =
+            state.lastStep
+                |> Maybe.map .goroutinesData
+                |> Maybe.withDefault []
+                |> List.filter (\g -> not (List.isEmpty (filterUserFrames g.stacktrace)))
+
+        vars =
+            { config = state.config
+            , targets = Pointers.targets state.packageVars goroutines
+            , pointingAt = state.pointing |> Maybe.andThen .arrow |> Maybe.map .to
+            , scope = ""
+            }
+    in
     section
         [ attribute "aria-label" "Program state"
         , css [ Tw.flex, Tw.flex_col, Tw.min_h_0, Tw.bg_color Tw.slate_50 ]
@@ -454,7 +473,8 @@ statePane state =
             , configView state.config
             ]
         , div
-            [ class "thin-scroll"
+            [ id stateContentId
+            , class "thin-scroll"
             , css
                 [ Tw.flex_1
                 , Tw.min_h_0
@@ -464,20 +484,97 @@ statePane state =
                 , Tw.flex
                 , Tw.flex_col
                 , Tw.gap_5
+                , Tw.relative
                 ]
             ]
             [ backendStateView state
-            , globalsView state.config state.packageVars
-            , goroutinesView
-                state.config
-                state.packageVars
-                (state.lastStep
-                    |> Maybe.map .goroutinesData
-                    |> Maybe.withDefault []
-                    |> List.filter (\g -> not (List.isEmpty (filterUserFrames g.stacktrace)))
-                )
+            , globalsView { vars | scope = Pointers.globalScope } state.packageVars
+            , goroutinesView vars state.packageVars goroutines
+            , case state.pointing |> Maybe.andThen .arrow of
+                Just a ->
+                    arrowView a
+
+                Nothing ->
+                    text ""
             ]
         ]
+
+
+{-| What the variable rows need to know: the settings, and what pointers point to.
+-}
+type alias VarsContext =
+    { config : Config
+    , targets : Pointers.Targets
+    , pointingAt : Maybe String -- the id of the row the arrow of the pointer under the mouse ends at
+    , scope : String -- the frame the variables are in, see Pointers.frameScope
+    }
+
+
+{-| A curved arrow from a pointer's row to its target's row. Between rows in the same column it
+bends out to the left; to a row in another column, it goes from the side facing it.
+-}
+arrowView : Arrow -> Html msg
+arrowView a =
+    let
+        n =
+            String.fromFloat
+
+        curve ( sx, sy ) ( c1x, c2x ) ( ex, ey ) =
+            "M " ++ n sx ++ " " ++ n sy ++ " C " ++ n c1x ++ " " ++ n sy ++ ", " ++ n c2x ++ " " ++ n ey ++ ", " ++ n ex ++ " " ++ n ey
+
+        d =
+            if a.x2 >= a.x1 + a.width1 then
+                -- the target is to the right
+                let
+                    mid =
+                        (a.x1 + a.width1 + a.x2) / 2
+                in
+                curve ( a.x1 + a.width1, a.y1 ) ( mid, mid ) ( a.x2 - 4, a.y2 )
+
+            else if a.x2 + a.width2 <= a.x1 then
+                -- the target is to the left
+                let
+                    mid =
+                        (a.x1 + a.x2 + a.width2) / 2
+                in
+                curve ( a.x1, a.y1 ) ( mid, mid ) ( a.x2 + a.width2 + 4, a.y2 )
+
+            else
+                let
+                    -- it bends more for rows further apart; the content's padding is the room left of the rows
+                    cx =
+                        Basics.max 3 (Basics.min a.x1 a.x2 - 24 - abs (a.y2 - a.y1) * 0.15)
+                in
+                curve ( a.x1 - 2, a.y1 ) ( cx, cx ) ( a.x2 - 4, a.y2 )
+    in
+    Svg.svg
+        [ SvgAttr.width "1"
+        , SvgAttr.height "1"
+        , SvgAttr.style "position: absolute; top: 0; left: 0; overflow: visible; pointer-events: none; z-index: 10"
+        , Html.Attributes.attribute "aria-hidden" "true"
+        ]
+        [ Svg.defs []
+            [ Svg.marker
+                [ SvgAttr.id "pointer-arrowhead"
+                , SvgAttr.viewBox "0 0 10 10"
+                , SvgAttr.refX "8"
+                , SvgAttr.refY "5"
+                , SvgAttr.markerWidth "7"
+                , SvgAttr.markerHeight "7"
+                , SvgAttr.orient "auto-start-reverse"
+                ]
+                [ Svg.path [ SvgAttr.d "M 0 0 L 10 5 L 0 10 z", SvgAttr.fill "#0891b2" ] [] ]
+            ]
+        , Svg.path
+            [ SvgAttr.d d
+            , SvgAttr.fill "none"
+            , SvgAttr.stroke "#0891b2"
+            , SvgAttr.strokeWidth "1.5"
+            , SvgAttr.markerEnd "url(#pointer-arrowhead)"
+            ]
+            []
+        ]
+        |> Html.Styled.fromUnstyled
 
 
 configView : Config -> Html Msg
@@ -548,20 +645,20 @@ backendStateView state =
                     text ""
 
 
-globalsView : Config -> List Variable -> Html msg
-globalsView config vars =
+globalsView : VarsContext -> List Variable -> Html Msg
+globalsView ctx vars =
     if List.isEmpty vars then
         text ""
 
     else
         details [ attribute "open" "" ]
             [ summary [ css [ Styles.sectionTitle, Tw.mb_2 ] ] [ text "Global variables" ]
-            , div [ css [ Styles.card, Tw.px_3, Tw.py_2 ] ] [ varList config vars ]
+            , div [ css [ Styles.card, Tw.px_3, Tw.py_2 ] ] [ varList ctx "globals" vars ]
             ]
 
 
-goroutinesView : Config -> List Variable -> List GoroutinesData -> Html Msg
-goroutinesView config globals goroutinesData =
+goroutinesView : VarsContext -> List Variable -> List GoroutinesData -> Html Msg
+goroutinesView ctx globals goroutinesData =
     let
         note =
             if List.length goroutinesData >= 100 then
@@ -598,7 +695,7 @@ goroutinesView config globals goroutinesData =
                 (List.map
                     (\goroutineData ->
                         ( String.fromInt goroutineData.goroutine.id
-                        , goroutineView config (Waiting.waiting globals goroutines goroutineData) goroutineData
+                        , goroutineView ctx (Waiting.waiting globals goroutines goroutineData) goroutineData
                         )
                     )
                     goroutines
@@ -606,8 +703,8 @@ goroutinesView config globals goroutinesData =
             ]
 
 
-goroutineView : Config -> Maybe Waiting -> GoroutinesData -> Html Msg
-goroutineView config waiting goroutineData =
+goroutineView : VarsContext -> Maybe Waiting -> GoroutinesData -> Html Msg
+goroutineView ctx waiting goroutineData =
     div
         [ css
             [ Styles.card
@@ -626,7 +723,7 @@ goroutineView config waiting goroutineData =
             ]
             []
         , goroutineInfoView waiting goroutineData
-        , stackView config (goroutineData.stacktrace |> filterUserFrames)
+        , stackView ctx goroutineData.goroutine.id (goroutineData.stacktrace |> filterUserFrames)
         ]
 
 
@@ -741,8 +838,8 @@ goroutineInfoView waiting goroutineData =
         ]
 
 
-stackView : Config -> List StackFrame -> Html Msg
-stackView config stack =
+stackView : VarsContext -> Int -> List StackFrame -> Html Msg
+stackView ctx goroutineId stack =
     if List.isEmpty stack then
         text ""
 
@@ -760,7 +857,7 @@ stackView config stack =
 
                               else
                                 text ""
-                            , frameView config frame
+                            , frameView { ctx | scope = Pointers.frameScope goroutineId index } frame
                             ]
                     )
                     stack
@@ -768,8 +865,8 @@ stackView config stack =
             ]
 
 
-frameView : Config -> StackFrame -> Html Msg
-frameView config frame =
+frameView : VarsContext -> StackFrame -> Html Msg
+frameView ctx frame =
     let
         fileName =
             String.split "/" frame.file
@@ -796,13 +893,13 @@ frameView config frame =
             , span [ css [ Styles.chip, Tw.shrink_0, Tw.bg_color Tw.white, Tw.border, Tw.border_color Tw.slate_200 ] ]
                 [ text <| fileName ++ ":" ++ String.fromInt frame.line ]
             ]
-        , varsView config "arguments" frame.arguments
-        , varsView config "locals" frame.locals
+        , varsView ctx "arguments" frame.arguments
+        , varsView ctx "locals" frame.locals
         ]
 
 
-varsView : Config -> String -> Maybe (List Variable) -> Html msg
-varsView config title maybeVars =
+varsView : VarsContext -> String -> Maybe (List Variable) -> Html Msg
+varsView ctx title maybeVars =
     case maybeVars of
         Nothing ->
             text ""
@@ -814,12 +911,14 @@ varsView config title maybeVars =
             else
                 details [ attribute "open" "", css [ Tw.mt_2 ] ]
                     [ summary [ css [ Tw.text_xs, Tw.font_medium, Tw.text_color Tw.slate_500, Tw.mb_0_dot_5 ] ] [ text title ]
-                    , varList config vars
+                    , varList ctx (ctx.scope ++ "-" ++ title) vars
                     ]
 
 
-varList : Config -> List Variable -> Html msg
-varList config vars =
+{-| The rows of vars. keyPrefix makes their row keys unique in the page.
+-}
+varList : VarsContext -> String -> List Variable -> Html Msg
+varList ctx keyPrefix vars =
     ul
         [ css
             [ Styles.mono
@@ -830,17 +929,50 @@ varList config vars =
             , Tw.text_color Tw.slate_800
             ]
         ]
-        (List.map (varView config) vars)
+        (List.indexedMap
+            (\i ((VariableI var) as v) ->
+                varView ctx (keyPrefix ++ "-" ++ String.fromInt i) (Just (removeMainPrefix var.name)) v
+            )
+            vars
+        )
 
 
-varView : Config -> Variable -> Html msg
-varView config v =
+{-| A variable's row, and its children's rows. rowKey is unique in the page; path is the variable's
+name with the fields and indexes leading to it, e.g. "alice.Score", or Nothing if a pointer leads to it.
+-}
+varView : VarsContext -> String -> Maybe String -> Variable -> Html Msg
+varView ctx rowKey path v =
     case v of
         VariableI var ->
             let
+                config =
+                    ctx.config
+
+                pointee =
+                    Pointers.pointee ctx.targets v
+
                 value =
-                    case var.type_ of
-                        "string" ->
+                    case ( pointee, var.type_ ) of
+                        ( Just Nil, _ ) ->
+                            "nil"
+
+                        ( Just (Named target), _ ) ->
+                            "→ "
+                                ++ target.path
+                                ++ (if target.scope == ctx.scope || target.scope == Pointers.globalScope then
+                                        ""
+
+                                    else
+                                        " in " ++ target.function
+                                   )
+                                ++ (if config.showMemoryAddresses then
+                                        String.toInt var.value |> Maybe.map (\addr -> " (" ++ Helpers.Hex.intToHex addr ++ ")") |> Maybe.withDefault ""
+
+                                    else
+                                        ""
+                                   )
+
+                        ( _, "string" ) ->
                             quotedString var.value
 
                         _ ->
@@ -852,9 +984,21 @@ varView config v =
                 isMap =
                     String.startsWith "map[" var.type_
 
+                -- each child with its path; what a pointer points to has none, it isn't named after the pointer
+                childPath f =
+                    if Pointers.isPointer v then
+                        Nothing
+
+                    else
+                        Maybe.map f path
+
                 children =
-                    if isMap then
-                        pairMapChildren var.children
+                    if pointee == Just Nil then
+                        -- Delve shows the zero value nil points to, but there's nothing there
+                        []
+
+                    else if isMap then
+                        pairMapChildren var.children |> List.map (Tuple.pair Nothing)
 
                     else if isSliceOrArray then
                         var.children
@@ -862,23 +1006,27 @@ varView config v =
                                 (\i child ->
                                     case child of
                                         VariableI vI ->
-                                            VariableI { vI | name = "[" ++ String.fromInt i ++ "]" ++ vI.name }
-                                )
-
-                    else if config.showOnlyExportedFields then
-                        var.children
-                            |> List.filter
-                                -- only show exported fields
-                                (\child ->
-                                    case child of
-                                        VariableI vI ->
-                                            String.uncons vI.name
-                                                |> Maybe.map (\( firstChar, _ ) -> Char.isUpper firstChar)
-                                                |> Maybe.withDefault False
+                                            ( childPath (\p -> Pointers.elementPath p i)
+                                            , VariableI { vI | name = "[" ++ String.fromInt i ++ "]" ++ vI.name }
+                                            )
                                 )
 
                     else
                         var.children
+                            |> List.filter
+                                (\child ->
+                                    case child of
+                                        VariableI vI ->
+                                            -- only show exported fields, if asked to; what a pointer
+                                            -- points to has no name, it isn't a field
+                                            not config.showOnlyExportedFields
+                                                || Pointers.isPointer v
+                                                || (String.uncons vI.name
+                                                        |> Maybe.map (\( firstChar, _ ) -> Char.isUpper firstChar)
+                                                        |> Maybe.withDefault False
+                                                   )
+                                )
+                            |> List.map (\((VariableI vI) as child) -> ( childPath (\p -> Pointers.fieldPath p vI.name), child ))
 
                 isLeaf =
                     List.isEmpty children
@@ -892,6 +1040,27 @@ varView config v =
 
                     else
                         ""
+
+                rowId =
+                    Maybe.map (Pointers.rowId ctx.scope) path
+
+                pointerId =
+                    "ptr-" ++ rowKey
+
+                rowAttributes =
+                    case pointee of
+                        Just (Named target) ->
+                            [ id pointerId
+                            , onMouseEnter (PointAt pointerId (Pointers.rowIds target))
+                            , onMouseLeave StopPointing
+                            , title "Hover to see where it points"
+                            ]
+
+                        _ ->
+                            []
+
+                pointedAt =
+                    rowId /= Nothing && rowId == ctx.pointingAt
             in
             li []
                 [ details
@@ -901,8 +1070,23 @@ varView config v =
                      else
                         []
                     )
-                    [ summary [ css [ Tw.py_px, Css.property "overflow-wrap" "anywhere", Css.paddingLeft (Css.em 1), Css.textIndent (Css.em -1) ] ]
-                        [ span [] [ text (removeMainPrefix var.name) ]
+                    [ summary
+                        (rowAttributes
+                            ++ [ css
+                                    [ Tw.py_px
+                                    , Css.property "overflow-wrap" "anywhere"
+                                    , Css.paddingLeft (Css.em 1)
+                                    , Css.textIndent (Css.em -1)
+                                    , Tw.rounded
+                                    , if pointedAt then
+                                        Css.batch [ Tw.bg_color Tw.cyan_50, Css.property "outline" "1.5px solid #0891b2" ]
+
+                                      else
+                                        Css.batch []
+                                    ]
+                               ]
+                        )
+                        [ span (rowId |> Maybe.map (\i -> [ id i ]) |> Maybe.withDefault []) [ text (removeMainPrefix var.name) ]
                         , span [ css [ Tw.text_color Tw.slate_400 ] ] [ text " = " ]
                         , span [ css [ Tw.text_color Tw.slate_400 ] ]
                             [ text <| "{" ++ var.type_
@@ -913,7 +1097,15 @@ varView config v =
                                 text ""
                             , text "} "
                             ]
-                        , span [ css [ valueColor var.type_ ] ] [ text value ]
+                        , case pointee of
+                            Just (Named _) ->
+                                span [ css [ Tw.text_color Tw.cyan_700, Tw.font_medium, Tw.cursor_default ] ] [ text value ]
+
+                            Just Nil ->
+                                span [ css [ Tw.text_color Tw.slate_500 ] ] [ text value ]
+
+                            _ ->
+                                span [ css [ valueColor var.type_ ] ] [ text value ]
                         , if String.isEmpty lengthInfo then
                             text ""
 
@@ -925,7 +1117,7 @@ varView config v =
 
                       else
                         ul [ css [ Tw.list_none, Tw.p_0, Tw.ml_1, Tw.pl_3, Tw.border_l, Tw.border_color Tw.slate_200 ] ]
-                            (List.map (varView config) children)
+                            (List.indexedMap (\i ( childPath_, child ) -> varView ctx (rowKey ++ "-" ++ String.fromInt i) childPath_ child) children)
                     ]
                 ]
 
