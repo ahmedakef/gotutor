@@ -45,7 +45,7 @@ defaultProgram =
 -}
 initialState : Mode -> String -> StepsState
 initialState mode sourceCode =
-    StepsState mode emptyExecutionResponse 0 sourceCode Nothing (Scroll 0 0) Nothing Nothing Nothing { showOnlyExportedFields = True, showMemoryAddresses = False }
+    StepsState mode emptyExecutionResponse 0 sourceCode Nothing (Scroll 0 0) Nothing Nothing Nothing { showOnlyExportedFields = True, showMemoryAddresses = False } Nothing
 
 
 {-| Whether two programs are the same, ignoring the whitespace around them and line endings.
@@ -78,6 +78,28 @@ type alias StepsState =
     , programError : Maybe String -- the last compile, run or format error of sourceCode, sent to the LLM
     , shareUrl : Maybe String
     , config : Config
+    , pointing : Maybe Pointing -- the pointer under the mouse
+    }
+
+
+{-| A pointer under the mouse, and the arrow from its row to the row of the variable it points to.
+-}
+type alias Pointing =
+    { from : String -- the pointer's row id
+    , arrow : Maybe Arrow
+    }
+
+
+{-| Where the arrow starts and ends, in the coordinates of the program state's content.
+-}
+type alias Arrow =
+    { x1 : Float
+    , y1 : Float
+    , x2 : Float
+    , y2 : Float
+    , width1 : Float -- the width of the pointer's row
+    , width2 : Float -- the width of the row it ends at
+    , to : String -- the id of the row it ends at
     }
 
 
@@ -134,6 +156,9 @@ type Msg
     | ShowOnlyExportedFields Bool
     | ShowMemoryAddresses Bool
     | ScrollResult (Result Browser.Dom.Error ())
+    | PointAt String (List String)
+    | StopPointing
+    | GotArrow String (Result Browser.Dom.Error Arrow)
 
 
 
@@ -262,7 +287,7 @@ goToPosition stepsState position =
             clamp (min 1 stepsCount) stepsCount position
 
         newState =
-            { stepsState | position = clampedPosition }
+            { stepsState | position = clampedPosition, pointing = Nothing }
 
         scrollCmd =
             case getCurrentLine newState of
@@ -303,6 +328,75 @@ scrollToLineIfNeeded lineNumber totalLines =
                     Task.succeed ()
             )
         |> Task.attempt ScrollResult
+
+
+{-| The id of the program state's scrolling content, which the pointer arrows are drawn over.
+-}
+stateContentId : String
+stateContentId =
+    "state-content"
+
+
+{-| Measures where the arrow from the pointer's row to its target's row goes. When the target's
+row isn't shown, e.g. it's the field of a collapsed struct, the arrow ends at the innermost row
+around it that is. It fails when none is shown, e.g. their frame is collapsed.
+-}
+measureArrow : String -> List String -> Cmd Msg
+measureArrow from to =
+    let
+        shown id =
+            Browser.Dom.getElement id
+                |> Task.map
+                    (\e ->
+                        if e.element.height > 0 then
+                            Just ( id, e )
+
+                        else
+                            Nothing
+                    )
+                |> Task.onError (\_ -> Task.succeed Nothing)
+
+        firstShown ids =
+            case ids of
+                id :: rest ->
+                    shown id
+                        |> Task.andThen
+                            (\found ->
+                                case found of
+                                    Just e ->
+                                        Task.succeed e
+
+                                    Nothing ->
+                                        firstShown rest
+                            )
+
+                [] ->
+                    Task.fail (Browser.Dom.NotFound (String.join ", " to))
+    in
+    Task.map4
+        (\content viewport source ( targetId, target ) ->
+            let
+                -- rows are measured on the page; the arrow is drawn in the content, which scrolls
+                x e =
+                    e.element.x - content.element.x + viewport.viewport.x
+
+                y e =
+                    e.element.y - content.element.y + viewport.viewport.y + e.element.height / 2
+            in
+            { x1 = x source
+            , y1 = y source
+            , x2 = x target
+            , y2 = y target
+            , width1 = source.element.width
+            , width2 = target.element.width
+            , to = targetId
+            }
+        )
+        (Browser.Dom.getElement stateContentId)
+        (Browser.Dom.getViewportOf stateContentId)
+        (Browser.Dom.getElement from)
+        (firstShown to)
+        |> Task.attempt (GotArrow from)
 
 
 getCurrentLine : StepsState -> Maybe Int
@@ -350,7 +444,7 @@ update msg state env =
                 GotExecutionResponse gotExecutionStepsResponseResult ->
                     case gotExecutionStepsResponseResult of
                         Ok executionResponse ->
-                            ( Success { successState | executionResponse = executionResponse, position = 1, mode = View, errorMessage = Nothing, programError = Nothing }, Cmd.none )
+                            ( Success { successState | executionResponse = executionResponse, position = 1, mode = View, errorMessage = Nothing, programError = Nothing, pointing = Nothing }, Cmd.none )
 
                         Err err ->
                             case successState.mode of
@@ -434,6 +528,24 @@ update msg state env =
 
                 ShowOnlyExportedFields showOnlyExportedFields ->
                     ( Success { successState | config = { currentConfig | showOnlyExportedFields = showOnlyExportedFields } }, Cmd.none )
+
+                PointAt from to ->
+                    ( Success { successState | pointing = Just { from = from, arrow = Nothing } }, measureArrow from to )
+
+                StopPointing ->
+                    ( Success { successState | pointing = Nothing }, Cmd.none )
+
+                GotArrow from result ->
+                    case ( successState.pointing, result ) of
+                        ( Just pointing, Ok arrow ) ->
+                            if pointing.from == from then
+                                ( Success { successState | pointing = Just { pointing | arrow = Just arrow } }, Cmd.none )
+
+                            else
+                                ( state, Cmd.none )
+
+                        _ ->
+                            ( state, Cmd.none )
 
                 ShowMemoryAddresses showMemoryAddresses ->
                     ( Success { successState | config = { currentConfig | showMemoryAddresses = showMemoryAddresses } }, Cmd.none )

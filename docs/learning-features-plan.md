@@ -6,7 +6,7 @@ Three changes that make a trace easier to follow for someone learning Go. The pi
 |---|---------|-------|--------|
 | 1 | Mark the values the last step changed | Frontend only | Planned |
 | 2 | Explain why a goroutine is waiting | Frontend and backend | Implemented, except the deadlock message |
-| 3 | Show what a pointer points to | Frontend only | Planned |
+| 3 | Show what a pointer points to | Frontend only | Implemented, except marking the target as changed (needs feature 1) |
 
 Suggested order: 1, then 3, then 2. Feature 1 is the smallest and 3 reuses its code for walking variables.
 
@@ -73,7 +73,14 @@ Phase 2, backend: name the channel ("from `results`"). The runtime frame the tra
 - Several goroutines wait on the same line: one code mark lists all of them ("#5, #6 wait here").
 - A deadlock: every goroutine is waiting. That's a good moment to say so in the panel ("All goroutines are waiting: this is a deadlock").
 
-## 3. Show what a pointer points to
+## 3. Show what a pointer points to (Implemented)
+The code is in `frontend/src/Steps/Pointers.elm` (finding the targets) and `View.elm` (labels and arrows). Differences from the plan below:
+- The arrow shows on hover only, for every pointer, not always.
+- When the target is in another frame, the label says so: `p = → alice in main`.
+- When the target's row is hidden, e.g. `alice.Score` while `alice` is collapsed, the arrow ends at the nearest shown row around it (`alice`). It shows no arrow when none is shown, e.g. the frame is collapsed.
+- An arrow to a row in another column, e.g. another goroutine's card, leaves from the side of the row facing it.
+- Pointers to unnamed memory can now be expanded with "Exported fields only" on. Before, that filter hid what they point to, because it has no name.
+- Not done: marking the target as changed, which needs feature 1.
 
 ### Problem
 A pointer shows as a big number, e.g. `p = {*main.Player} 1374390050520`. The number means nothing to a learner, and nothing says that `p` is `alice`. So when `p.Score += points` changes `alice.Score` in another function, it looks like magic.
