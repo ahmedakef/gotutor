@@ -5,10 +5,10 @@ Changes that make a trace easier to follow for someone learning Go. The pictures
 | # | Feature | Where | Status |
 |---|---------|-------|--------|
 | 1 | Mark the values the last step changed | Frontend only | Planned |
-| 2 | Explain why a goroutine is waiting | Frontend and backend | Implemented, except the deadlock message |
+| 2 | Explain why a goroutine is waiting | Frontend and backend | Implemented |
 | 3 | Show what a pointer points to | Frontend only | Implemented, except marking the target as changed (needs feature 1) |
 | 4 | Show each line's result on the right step (bug) | Tracer | Implemented |
-| 5 | Say why the program crashed | Frontend only | Planned |
+| 5 | Say why the program crashed | Frontend only | Implemented |
 | 6 | Show what's inside a channel | Frontend only | Planned |
 | 7 | Show which slices share an array | Frontend only | Planned |
 | 8 | Show when each goroutine ran | Frontend only | Planned |
@@ -17,9 +17,9 @@ Changes that make a trace easier to follow for someone learning Go. The pictures
 | 11 | Draw linked lists and trees | Frontend, long lists need the tracer | Planned |
 | 12 | Go to the next time a line runs | Frontend only | Planned |
 
-Suggested order for what's left: 1, 5, 6, 8, 7, 12, 11.
+Suggested order for what's left: 1, 6, 8, 7, 12, 11.
 - 1 comes first because it helps on every step, and it finishes feature 3.
-- 5 and 6 are small and fix the two places where the page says nothing today: a crash and a channel.
+- 6 is small and fixes a place where the page says nothing today: a channel.
 - 11 is last because it needs the most drawing code, and more data from the tracer for lists longer than three nodes.
 
 ## 1. Mark the values the last step changed
@@ -51,7 +51,7 @@ All the data is already in the trace, so this is frontend only (`frontend/src/St
 - Loop variables in Go 1.22+ are new on each iteration but have the same name and path. They count as the same variable, which is what a learner expects.
 
 ## 2. Explain why a goroutine is waiting (Implemented)
-Both phases below are in: the frontend's explanations are in `frontend/src/Steps/Waiting.elm`, and `serialize` records `WaitingOnChannel`. Waiting goroutines and their lines are orange rather than amber, because amber is already the color of the line you hover (🔥). The explanation is the badge's and the sentence's tooltip. Not done yet: the deadlock message.
+Both phases below are in: the frontend's explanations are in `frontend/src/Steps/Waiting.elm`, and `serialize` records `WaitingOnChannel`. Waiting goroutines and their lines are orange rather than amber, because amber is already the color of the line you hover (🔥). The explanation is the badge's and the sentence's tooltip. The deadlock message came with feature 5.
 
 
 ### Problem
@@ -161,7 +161,16 @@ In `serialize/breakpoints.go`. The tracer already disassembles the user's functi
 - A loop's header also comes before and after the body in the code. It must keep all its stops, so the existing tests with exact line sequences have to pass unchanged.
 - Add this program as a test: the step on line 11 must have `week[2] == "Party"`, and no step may have a string that isn't in the program.
 
-## 5. Say why the program crashed
+## 5. Say why the program crashed (Implemented)
+The code is in `frontend/src/Steps/Crash.elm` (reading `stderr`) and `View.elm` (the message and the marked lines). Differences from the plan below:
+- The label is right after the line's code instead of at the right edge, so it never covers the code.
+- The reason is the last `panic: ` or `fatal error: ` before the first stack, not the first one: a deferred function can panic too, and the program can print such a line itself.
+- The first stack has to come after an empty line. `debug.PrintStack()` doesn't write one, so a program that recovers and prints its stack isn't a crash.
+- More messages: slice bounds, closing a channel twice or a nil one, `make` with a bad length, a negative WaitGroup counter, and unlocking an unlocked mutex.
+- When a library panics, e.g. `strings.Repeat` with a negative count, the message says which function it came from.
+- In a deadlock, goroutines that wait for the same thing on the same line share a sentence and a label: "8 goroutines wait here".
+- A program that crashes before `main` starts, e.g. in a global variable's value, has no steps. It shows the message too.
+
 
 ### Problem
 When a program panics, the last step looks like any other step. The reason is in the output panel, in the runtime's words, followed by a stack trace with addresses: `index out of range [3] with length 3`.

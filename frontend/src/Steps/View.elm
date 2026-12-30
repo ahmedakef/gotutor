@@ -2,6 +2,7 @@ module Steps.View exposing (..)
 
 import Char
 import Css
+import Css.Global
 import Helpers.Hex
 import Html as UnSytyled
 import Html.Attributes
@@ -11,6 +12,7 @@ import Html.Styled.Events exposing (..)
 import Html.Styled.Keyed as Keyed
 import Icons
 import Json.Decode as Json
+import Steps.Crash as Crash exposing (Crash)
 import Steps.Decoder exposing (..)
 import Steps.Pointers as Pointers exposing (Pointee(..))
 import Steps.Steps exposing (..)
@@ -110,6 +112,7 @@ type alias VisualizeState =
     , flashMessage : Maybe String
     , config : Config
     , stopReason : Maybe String
+    , crash : Maybe Crash -- why the program crashed, on the last step
     , pointing : Maybe Pointing
     }
 
@@ -117,46 +120,50 @@ type alias VisualizeState =
 stateToVisualize : StepsState -> VisualizeState
 stateToVisualize stepsState =
     let
-        stepsSoFar =
-            stepsState.executionResponse.steps
-                |> List.take stepsState.position
+        response =
+            stepsState.executionResponse
 
         lastStep =
-            stepsSoFar
+            response.steps
+                |> List.take stepsState.position
                 |> List.reverse
                 |> List.head
+
+        packageVars =
+            lastStep |> Maybe.map .packageVars |> Maybe.withDefault []
+
+        goroutines =
+            lastStep |> Maybe.map .goroutinesData |> Maybe.withDefault []
+
+        -- a program that crashed before main started, e.g. in a global variable's value, has no steps
+        atEnd =
+            stepsState.position >= List.length response.steps
     in
-    case lastStep of
-        Just step ->
-            let
-                packageVars =
-                    step.packageVars
+    { lastStep = lastStep
+    , stdout = response.stdout
+    , stderr = response.stderr
+    , duration = response.duration
+    , packageVars = packageVars
+    , sourceCode = stepsState.sourceCode
+    , scroll = stepsState.scroll
+    , currentLine =
+        List.head goroutines
+            |> Maybe.map (.stacktrace >> filterUserFrames)
+            |> Maybe.andThen List.head
+            |> Maybe.map .line
+    , highlightedLine = stepsState.highlightedLine
+    , mode = stepsState.mode
+    , flashMessage = stepsState.errorMessage
+    , config = stepsState.config
+    , stopReason = response.stopReason
+    , crash =
+        if atEnd && response.stopReason == Nothing then
+            Crash.fromStderr packageVars goroutines response.stderr
 
-                currentLine =
-                    List.head step.goroutinesData
-                        |> Maybe.map .stacktrace
-                        |> Maybe.map filterUserFrames
-                        |> Maybe.andThen List.head
-                        |> Maybe.map .line
-            in
-            { lastStep = Just step
-            , stdout = stepsState.executionResponse.stdout
-            , stderr = stepsState.executionResponse.stderr
-            , duration = stepsState.executionResponse.duration
-            , packageVars = packageVars
-            , sourceCode = stepsState.sourceCode
-            , scroll = stepsState.scroll
-            , currentLine = currentLine
-            , highlightedLine = stepsState.highlightedLine
-            , mode = stepsState.mode
-            , flashMessage = stepsState.errorMessage
-            , config = stepsState.config
-            , stopReason = stepsState.executionResponse.stopReason
-            , pointing = stepsState.pointing
-            }
-
-        Nothing ->
-            VisualizeState lastStep "" "" "" [] stepsState.sourceCode stepsState.scroll Nothing Nothing stepsState.mode stepsState.errorMessage stepsState.config stepsState.executionResponse.stopReason stepsState.pointing
+        else
+            Nothing
+    , pointing = stepsState.pointing
+    }
 
 
 filterUserFrames : List StackFrame -> List StackFrame
@@ -252,11 +259,15 @@ codeView state =
             else
                 Maybe.map (\_ -> SH.Highlight) state.highlightedLine
 
+        crashMarks =
+            state.crash |> Maybe.map .marks |> Maybe.withDefault []
+
         -- the lines goroutines wait on, marked with ⏸ unless the step's line is there too
         markWaitingLines code =
             state.lastStep
                 |> Maybe.map (.goroutinesData >> Waiting.waitingLines)
                 |> Maybe.withDefault []
+                |> List.append (crashMarks |> List.filter .waits |> List.map .line)
                 |> List.filter (\line -> line /= currentLine)
                 |> List.foldl (\line -> SH.highlightLines (Just SH.Del) (line - 1) line) code
     in
@@ -281,7 +292,15 @@ codeView state =
                     ++ String.fromFloat -state.scroll.top
                     ++ "px)"
                 )
-            , css [ Css.property "will-change" "transform", Css.pointerEvents Css.none ]
+            , css
+                [ Css.property "will-change" "transform"
+                , Css.pointerEvents Css.none
+                , if state.mode == View then
+                    Css.Global.descendants (List.map (crashMarkStyle state.sourceCode) crashMarks)
+
+                  else
+                    Css.batch []
+                ]
             ]
             [ case state.mode of
                 View ->
@@ -331,6 +350,54 @@ codeView state =
             ]
             []
         ]
+
+
+{-| Colors a line of the highlighted code red, with a label after its code.
+-}
+crashMarkStyle : String -> Crash.Mark -> Css.Global.Snippet
+crashMarkStyle sourceCode mark =
+    let
+        code =
+            String.lines sourceCode |> List.drop (mark.line - 1) |> List.head |> Maybe.withDefault ""
+
+        -- the label's font is smaller than the code's, so it needs more of its own characters
+        labelStart =
+            toFloat (columns code + 3) * 0.8125 / 0.6875
+    in
+    Css.Global.selector (".elmsh-line:nth-child(" ++ String.fromInt mark.line ++ ")")
+        [ Tw.bg_color Tw.red_100
+        , Css.property "box-shadow" "inset 2px 0 0 #dc2626"
+        , Css.after
+            [ Css.property "content" ("\"" ++ mark.label ++ "\"")
+            , Css.position Css.absolute
+            , Css.property "top" "calc((var(--code-line-height) - 1rem) / 2)"
+            , Css.property "left" ("calc(var(--gutter-w) + var(--gutter-pad) + " ++ String.fromFloat labelStart ++ "ch)")
+            , Css.fontSize (Css.rem 0.6875)
+            , Css.lineHeight (Css.rem 1)
+            , Tw.px_2
+            , Tw.rounded_full
+            , Tw.font_semibold
+            , Tw.whitespace_nowrap
+            , Tw.bg_color Tw.red_600
+            , Tw.text_color Tw.white
+            ]
+        ]
+
+
+{-| How many characters wide a line of code is, with tabs of 4 like the editor's.
+-}
+columns : String -> Int
+columns line =
+    String.foldl
+        (\char width ->
+            if char == '\t' then
+                width + 4 - modBy 4 width
+
+            else
+                width + 1
+        )
+        0
+        line
 
 
 stepControls : StepsState -> Html Msg
@@ -612,7 +679,7 @@ backendStateView state =
             div [ attribute "role" "status", css [ Styles.alertInfo, Tw.flex, Tw.items_center, Tw.gap_2 ] ]
                 [ Icons.info 16, text message ]
     in
-    case ( waitingMessage, state.flashMessage, state.lastStep ) of
+    case ( waitingMessage, state.flashMessage, state.crash ) of
         ( Just message, _, _ ) ->
             infoAlert message
 
@@ -629,20 +696,52 @@ backendStateView state =
                     ]
                 ]
 
-        ( Nothing, Nothing, Nothing ) ->
-            infoAlert "No step to show yet. Press Visualize to run the program, or move the slider."
+        ( Nothing, Nothing, Just crash ) ->
+            crashView crash
 
-        ( Nothing, Nothing, Just _ ) ->
-            case state.stopReason of
+        ( Nothing, Nothing, Nothing ) ->
+            case ( state.lastStep, state.stopReason ) of
+                ( Nothing, _ ) ->
+                    infoAlert "No step to show yet. Press Visualize to run the program, or move the slider."
+
                 -- the trace stopped early, e.g. at the step limit: say why only part of the program is shown
-                Just reason ->
+                ( Just _, Just reason ) ->
                     div [ attribute "role" "status", css [ Styles.alertWarning, Tw.flex, Tw.items_start, Tw.gap_2 ] ]
                         [ span [ css [ Tw.inline_flex, Tw.mt_0_dot_5, Tw.text_color Tw.amber_600 ] ] [ Icons.circleAlert 16 ]
                         , text reason
                         ]
 
-                Nothing ->
+                ( Just _, Nothing ) ->
                     text ""
+
+
+{-| Why the program crashed, in plain words. The runtime's own words are in the output panel.
+-}
+crashView : Crash -> Html Msg
+crashView crash =
+    let
+        detailView detail =
+            p
+                (case detail.line of
+                    Just line ->
+                        [ css [ Tw.cursor_default ], onMouseEnter (Highlight line), onMouseLeave (Unhighlight line) ]
+
+                    Nothing ->
+                        []
+                )
+                (case detail.name of
+                    Just name ->
+                        [ text (detail.text ++ " "), code [ css [ Styles.mono ] ] [ text name ], text "." ]
+
+                    Nothing ->
+                        [ text detail.text ]
+                )
+    in
+    div [ attribute "role" "alert", css [ Styles.alertDanger, Tw.flex, Tw.items_start, Tw.gap_2 ] ]
+        [ span [ css [ Tw.inline_flex, Tw.mt_0_dot_5, Tw.text_color Tw.red_600 ] ] [ Icons.circleAlert 16 ]
+        , div [ css [ Tw.flex_1, Tw.min_w_0, Tw.break_words ] ]
+            (p [ css [ Tw.font_semibold ] ] [ text crash.title ] :: List.map detailView crash.details)
+        ]
 
 
 globalsView : VarsContext -> List Variable -> Html Msg
