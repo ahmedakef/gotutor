@@ -1,14 +1,26 @@
 # Learning features plan
 
-Three changes that make a trace easier to follow for someone learning Go. The pictures are mockups: real GoTutor screens of real traces, with the new parts drawn on top.
+Changes that make a trace easier to follow for someone learning Go. The pictures are mockups: real GoTutor screens of real traces, with the new parts drawn on top.
 
 | # | Feature | Where | Status |
 |---|---------|-------|--------|
 | 1 | Mark the values the last step changed | Frontend only | Planned |
 | 2 | Explain why a goroutine is waiting | Frontend and backend | Implemented, except the deadlock message |
 | 3 | Show what a pointer points to | Frontend only | Implemented, except marking the target as changed (needs feature 1) |
+| 4 | Show each line's result on the right step (bug) | Tracer | Planned |
+| 5 | Say why the program crashed | Frontend only | Planned |
+| 6 | Show what's inside a channel | Frontend only | Planned |
+| 7 | Show which slices share an array | Frontend only | Planned |
+| 8 | Show when each goroutine ran | Frontend only | Planned |
+| 9 | Show what a function returned | Tracer, backend pin and frontend | Planned |
+| 10 | Draw the calls as a tree | Frontend, results need 9 | Planned |
+| 11 | Draw linked lists and trees | Frontend, long lists need the tracer | Planned |
+| 12 | Go to the next time a line runs | Frontend only | Planned |
 
-Suggested order: 1, then 3, then 2. Feature 1 is the smallest and 3 reuses its code for walking variables.
+Suggested order for what's left: 4, 1, 5, 6, 8, 7, 9, 10, 12, 11.
+- 4 comes first because it's a bug, and because feature 1 would mark changes on the wrong step without it.
+- 5 and 6 are small and fix the two places where the page says nothing today: a crash and a channel.
+- 11 is last because it needs the most drawing code, and more data from the tracer for lists longer than three nodes.
 
 ## 1. Mark the values the last step changed
 
@@ -104,3 +116,232 @@ Frontend only. The trace has the addresses already: `p` has `value: "13743900505
 - A pointer to a slice element or a struct field: the map has those paths too (`scores[1]`, `alice.Score`).
 - Many pointers at once, e.g. a linked list: drawing every arrow is too busy, so draw them only on hover and keep the "→ name" label always.
 - Two variables with the same address (a struct and its first field): prefer the outer one.
+
+## 4. Show each line's result on the right step (bug)
+
+### Problem
+Sometimes a step is recorded before the previous line has finished. In this program, line 10 appends `"Party"`. The step for line 11 should show it, but shows `start` with its old length, and `week[2]` as `"WedTh"`: a string that is half `"Wed"` and half `"Party"`. The right value only shows one step later. The step for line 12 is early in the same way.
+
+A learner can't tell that this is GoTutor's mistake and not Go's.
+
+![Step 6 shows the string "WedTh", which the program never has](images/wrong-step.png)
+
+This picture isn't a mockup: only the red outline and the note are added.
+
+### Why it happens
+The compiler mixes the code of neighboring lines, even with optimizations off. The first instruction of line 11 only computes a new length, and the compiler puts it in the middle of line 10's `append`. The tracer's breakpoint for line 11 is on that instruction.
+
+I saw it in traces on macOS (arm64). The Linux/amd64 binary, which is what gotutor.dev runs, has the same mix in its line table, but I haven't traced it there.
+
+### Solution
+Put the breakpoint where the line's own work starts, after the previous line's last instruction.
+
+### How
+In `serialize/breakpoints.go`. The tracer already disassembles the user's functions to find calls, so it can look at what a statement's first instructions do.
+- To try first: when a line's run of instructions has no store, call or jump, and the code then goes back to the line before it, skip that run and use the line's next one.
+- Delve picks the address for the line breakpoints (`CreateBreakpoint{File, Line}`), so those lines need a breakpoint by address instead.
+
+### Edge cases
+- A loop's header also comes before and after the body in the code. It must keep all its stops, so the existing tests with exact line sequences have to pass unchanged.
+- Add this program as a test: the step on line 11 must have `week[2] == "Party"`, and no step may have a string that isn't in the program.
+
+## 5. Say why the program crashed
+
+### Problem
+When a program panics, the last step looks like any other step. The reason is in the output panel, in the runtime's words, followed by a stack trace with addresses: `index out of range [3] with length 3`.
+
+### Solution
+On the last step of a program that crashed:
+- mark the line in red with "crashed here",
+- say what happened in plain words at the top of the program state.
+
+The full text stays in the output panel.
+
+![The last step: line 7 is marked as crashed, and a message says that index 3 is out of range](images/crash.png)
+
+### How
+Frontend only, the trace has `stderr` already. The first line that starts with `panic: ` or `fatal error: ` is the reason, and the first `main.go:N` after it is the line. A table turns the common ones into plain words:
+
+| In stderr | Message |
+|-----------|---------|
+| `index out of range [3] with length 3` | It asked for index 3, but there are 3 items, so the last index is 2. |
+| `nil pointer dereference` | It used a pointer that is nil: it doesn't point to anything yet. |
+| `assignment to entry in nil map` | The map was declared but not created. Create it with `make` first. |
+| `integer divide by zero` | It divided a whole number by 0. |
+| `interface conversion: …` | The value in the interface has another type than the one asked for. |
+| `send on closed channel` | The channel was closed before this send. |
+| `all goroutines are asleep - deadlock!` | Every goroutine is waiting for another one, so none can go on. |
+
+Anything else, like `panic("my message")`, shows the program's own message.
+
+The deadlock row finishes feature 2. The message should list who waits where. It has to take that from `stderr` (`goroutine 1 [chan send]:`), not from the last step: that step is recorded when the last line starts, so it still says that main is running.
+
+### Edge cases
+- A panic that `recover` catches isn't a crash: nothing is written to `stderr`.
+- A trace that stopped at the step or time limit isn't a crash either. It has a `stopReason` and keeps today's message.
+- The program can print "panic: " to `stderr` itself. Only show the message when a `goroutine N [` line follows.
+
+## 6. Show what's inside a channel
+
+### Problem
+A channel shows as `jobs = {chan string}` and nothing else. That's the part of Go people most want to see: what is in the buffer, whether it's full, and who waits for it. With "Exported fields only" off it's worse, because the runtime's own fields show up (`qcount`, `dataqsiz`, `sendx`, …).
+
+### Solution
+Under a channel, show:
+- its buffer as boxes, with the next value to come out first,
+- how full it is: "2 of 2, full", "empty", "no buffer" or "closed",
+- the goroutines that wait on it, and the value each one wants to send.
+
+![The jobs channel holds "dry" and "fold", and goroutine #6 waits to send "iron"](images/channel.png)
+
+### How
+Frontend only, all of it is in the trace (kind 18):
+- `qcount` is the number of values and `dataqsiz` the size of the buffer.
+- `buf` is a ring: the values start at index `recvx` and wrap around. The other slots hold old values, don't show them.
+- `closed` is 1 after `close`.
+- The goroutines that wait are the ones whose `waitingOnChannel` is the channel's `base` (from feature 2).
+- The value a goroutine wants to send isn't recorded as such. When the line it waits on is `ch <- name` and `name` is a variable in its frame, show it. Otherwise only say that it waits to send.
+
+Never show the runtime's fields, whatever the "Exported fields only" setting.
+
+### Edge cases
+- No buffer (`dataqsiz` is 0): "no buffer: a send waits until someone receives".
+- Only the first 10 slots are recorded. The count is still right, so show "and 5 more".
+- Structs in a channel that is itself a field (`s.jobs`) have no fields in the trace, because of the depth limit (`MaxVariableRecurse`). Show an empty box with the type.
+- `select` isn't in `waitingOnChannel`, so a goroutine in a select isn't listed.
+
+## 7. Show which slices share an array
+
+### Problem
+`middle[0] = "Holiday"` also changes `week[1]`, because both slices are views of the same array. This surprises almost everyone who learns Go, and the page doesn't help: it shows three separate slices with a `len` and a `cap`. Whether `append` writes over another slice's value or moves to a new array can't be seen either.
+
+### Solution
+When two or more slices use the same array, draw the array once with each slice under the part it covers. A dashed part shows the room `append` can use before it has to move to a new array.
+
+![week, start and middle drawn under the array they share](images/slices.png)
+
+After line 11, `start` has moved to its own array and leaves the picture. That's the moment to say so: "`start` needed more room, so append copied it to a new array".
+
+### How
+Frontend only. A slice has the address of its first item (`base`), `len` and `cap`, and each recorded item has its own `addr`.
+- The size of an item is the distance between the `addr` of two items next to each other.
+- A slice covers the addresses from `base` to `base + cap × size`. Slices of the same type whose ranges overlap share an array.
+- Look for them in all frames and the global variables, with the code that walks the variables for pointers (`Pointers.elm`).
+- `append` moved a slice when its `base` differs from the step before.
+
+### Edge cases
+- Slices with fewer than two items: take the item size from another slice of the same type, and don't draw anything if there is none.
+- An array and a slice of it (`nums[2:5]`) share memory too, draw them the same way.
+- Only the first 10 items are recorded. Show the others as an empty box with "…".
+- One slice alone keeps today's view, there is nothing to explain.
+- This needs feature 4: `append` is where steps are recorded too early.
+
+## 8. Show when each goroutine ran
+
+### Problem
+A step shows what every goroutine does at that moment, but not how they take turns. To see that two goroutines sleep at the same time, or that main waits for both, you have to go through all the steps and remember them.
+
+### Solution
+Under the slider, one row per goroutine with a bar per step: running, waiting, or ready but not its turn. The bars line up with the slider, and clicking one goes to that step.
+
+![Three rows under the slider: main waits while rice and eggs cook](images/timeline.png)
+
+### How
+Frontend only. Each step lists its goroutines with their `status`, and the first one is the one that runs.
+- "Waiting" is the same as in `Waiting.elm`, and `runnable` is "ready".
+- A row starts at the first step the goroutine is in and stops after the last one.
+- The name is the bottom frame's function with its first argument, so that `cook("rice")` and `cook("eggs")` look different.
+- Compute the rows once when the trace arrives, not on every step, and join bars with the same state: a trace can have 1000 steps.
+
+### Edge cases
+- One goroutine: don't show the rows.
+- Many goroutines: show the first 8 and a "show all" button.
+- A goroutine has no bar between its `go` statement and its first step, because the tracer leaves out goroutines without frames in the user's code.
+- The bars count steps, not time. A `time.Sleep` of an hour can be as short as one of a second, so the legend should say "steps".
+
+## 9. Show what a function returned
+
+### Problem
+No step shows a function's result. The last step inside the function is on `return a + b`, before the sum is computed, and on the next step the function is gone. In `fmt.Println(fib(4))` the result is never shown at all.
+
+What shows instead is `~r0 = 0` in every function that returns something. That's the compiler's name for the result, and it isn't set yet. It can even be garbage from old memory: `fib` shows values like 1374389543360 in some steps.
+
+### Solution
+- On the step after a call returns, show "↩ fib(1) returned 1" on the caller's line and in its frame.
+- Hide `~r0`, `~r1`, … everywhere. This part is frontend only and can go first.
+
+![Back in fib(2): the call fib(1) returned 1](images/returns.png)
+
+### How
+The result is stored just before the function's `RET` instruction, after the last breakpoint. I tried a breakpoint on each `RET` in a copy of the tracer, and it read every result correctly, for `fib` and for a function that returns a pointer.
+- `serialize/breakpoints.go`: add the `RET` addresses. They don't make a step. The tracer keeps the function's name, arguments and results until that goroutine's next step.
+- `serialize/steps.go`: a new `Returned` field on the goroutine, with those three.
+- The backend's pin of `github.com/ahmedakef/gotutor` has to be bumped, or the field is silently dropped.
+- Each call costs one more stop. Measure it on the tree example, the slowest one (21.6s).
+
+### Edge cases
+- Named results (`func f() (n int, err error)`) aren't called `~r0`. They are real variables, so keep showing them.
+- Several results: "returned 3, nil".
+- An argument the function changed shows its last value, not the one it was called with. Take the arguments from the function's first step.
+- A function that panics doesn't get to its `RET`, so nothing is shown.
+
+## 10. Draw the calls as a tree
+
+### Problem
+Recursion is hard to follow from the stack alone. The stack only has the calls that are still open: when `fib(2)` returns, it's gone, and the next call looks the same as the one before.
+
+### Solution
+Draw the calls so far as a tree. The one that runs is filled, the ones that wait for it have a blue outline, and the ones that ended are gray and keep their result. Clicking a call goes to its first step.
+
+![The calls of fib(4) so far, with the results of the ones that ended](images/call-tree.png)
+
+### How
+The tree itself is frontend only. For each goroutine, go through the steps and compare the number of `main.go` frames with the step before: one more is a new call, one less is a return. The results come from feature 9, the tree works without them.
+
+Show it only when a function calls itself, directly or not. For other programs the stack is enough.
+
+### Edge cases
+- Two calls in a row to the same function, with the same depth: the function's first line shows again, which means a new call.
+- Big trees: `fib(10)` makes 177 calls. Fold the ended parts into one node ("fib(8) = 21, 67 calls") and open them on click.
+- One tree per goroutine. The "Tree Comparison" example has a recursive `Walk` in two goroutines.
+
+## 11. Draw linked lists and trees
+
+### Problem
+Feature 3 names what a pointer points to, but nodes made with `&Node{…}` have no name, so they still show as numbers: `head = 1374389731968`, `prev = 1374389731968`. To see the list you have to open one node inside another. While it's being reversed, that doesn't show which part is done.
+
+### Solution
+- Draw the nodes as boxes with arrows between them, and the variables that point to each node above it.
+- Show `head = → Node{Val: 2}` instead of the number.
+
+![A list halfway through being reversed: 2 points back to 1, and next points to 3](images/nodes.png)
+
+### How
+- A node is a struct with a field that points to the same type of struct. Collect them from every pointer in the step, by address, so a node that several variables point to is drawn once.
+- One such field makes a list, drawn from left to right. Two make a binary tree, drawn from top to bottom. Leave anything else as it is today.
+- The arrow code of feature 3 draws between rows on the page. This one can place the boxes itself, so it's simpler.
+
+The trace only has the first three nodes from each pointer, because of `MaxVariableRecurse: 2`. A longer list needs the tracer to follow it further, with a limit (e.g. 20 nodes). Raising the setting for all variables would make every trace bigger.
+
+### Edge cases
+- A list that ends because of the limit: end it with "…", not `nil`.
+- A cycle: draw the arrow back to the node that's already there.
+- A node nobody points to anymore disappears. That's right, and worth a note: Go's garbage collector will free it.
+
+## 12. Go to the next time a line runs
+
+### Problem
+Long traces are slow to move through. The slider has up to 1000 steps, and there is no way to ask "when does this line run again?". In a loop you press → until the line comes back.
+
+### Solution
+Click a line to go to the next step on it. The line shows which time this is, with arrows for the previous and next one, and the slider gets a tick for each.
+
+![Line 6 runs 9 times, this is the 4th](images/line-runs.png)
+
+### How
+Frontend only. Every step has its line, so the list of steps on a line is a filter over the trace. The code is under a transparent `textarea` that is read-only while viewing a trace, so a click there gives the position in the text, and that gives the line.
+
+### Edge cases
+- A line that never ran: say "this line didn't run". That's useful by itself, e.g. for an `else` that's never reached.
+- Selecting text to copy must keep working: only a click without a selection counts.
+- Several goroutines on the same line: count all of them, the step shows whose turn it is.
