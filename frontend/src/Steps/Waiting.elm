@@ -1,4 +1,4 @@
-module Steps.Waiting exposing (Waiting, waiting, waitingLines)
+module Steps.Waiting exposing (Waiting, channelName, explain, userLine, waiting, waitingLines)
 
 {-| Explains, in plain words, what a goroutine that's blocked is waiting for.
 The runtime's words for it, e.g. "chan receive" or "semacquire", are in the goroutine's status.
@@ -20,22 +20,27 @@ The other goroutines and the global variables are where the channel's name is lo
 -}
 waiting : List Variable -> List GoroutinesData -> GoroutinesData -> Maybe Waiting
 waiting globals goroutines goroutine =
-    let
-        channel =
-            channelName globals goroutines goroutine
+    explain goroutine.status (userLine goroutine) (channelName globals goroutines goroutine)
 
+
+{-| What a goroutine with this status waits for, or Nothing if it isn't waiting, given the line it's on
+and the name of the channel it waits on, if they're known.
+-}
+explain : String -> Maybe Int -> Maybe String -> Maybe Waiting
+explain goroutineStatus line channel =
+    let
         make what explanation =
-            Just { line = userLine goroutine, what = what, channel = Nothing, explanation = explanation }
+            Just { line = line, what = what, channel = Nothing, explanation = explanation }
 
         onChannel what explanation =
             case channel of
                 Just name ->
-                    Just { line = userLine goroutine, what = what, channel = Just name, explanation = explanation }
+                    Just { line = line, what = what, channel = Just name, explanation = explanation }
 
                 Nothing ->
                     make (what ++ " a channel") explanation
     in
-    case goroutine.status of
+    case goroutineStatus of
         "chan receive" ->
             onChannel "to receive from" "It goes on when another goroutine sends a value on the channel, or closes it."
 
@@ -100,6 +105,8 @@ waitingLines goroutines =
     List.filterMap (\goroutine -> waiting [] goroutines goroutine |> Maybe.andThen .line) goroutines
 
 
+{-| The line of the user's code the goroutine is on.
+-}
 userLine : GoroutinesData -> Maybe Int
 userLine goroutine =
     goroutine.stacktrace
