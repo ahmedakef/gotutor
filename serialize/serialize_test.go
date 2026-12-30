@@ -322,7 +322,8 @@ func main() {
 }
 
 // TestBreakpointsTracer checks what the breakpoints tracer gets right that the stepping tracer
-// doesn't: steps of other goroutines, and programs that panic, recover or deadlock
+// doesn't: steps of other goroutines, and programs that panic, recover or deadlock. It also checks
+// that a step isn't recorded before the previous line is done.
 func TestBreakpointsTracer(t *testing.T) {
 	tests := []struct {
 		program string
@@ -388,6 +389,33 @@ func TestBreakpointsTracer(t *testing.T) {
 				}
 				if !strings.Contains(resp.StdErr, "all goroutines are asleep") {
 					t.Errorf("want the deadlock in stderr, got %q", resp.StdErr)
+				}
+			},
+		},
+		{
+			// the compiler puts the start of lines 11 and 12 inside the append of the line before
+			program: "append",
+			check: func(t *testing.T, resp serialize.ExecutionResponse) {
+				want := []int{6, 7, 8, 9, 10, 11, 12, 13, 14}
+				if got := stepLines(resp.Steps); !slices.Equal(got, want) {
+					t.Fatalf("want lines %v, got %v", want, got)
+				}
+				for _, tt := range []struct {
+					line        int
+					week, start []string
+				}{
+					{line: 10, week: []string{"Mon", "Holiday", "Wed", "Thu", "Fri"}, start: []string{"Mon", "Holiday"}},
+					{line: 11, week: []string{"Mon", "Holiday", "Party", "Thu", "Fri"}, start: []string{"Mon", "Holiday", "Party"}},
+					{line: 12, week: []string{"Mon", "Holiday", "Party", "Thu", "Fri"}, start: []string{"Mon", "Holiday", "Party", "a", "b", "c"}},
+					{line: 13, week: []string{"Mon", "Holiday", "Party", "Thu", "Fri"}, start: []string{"Sunday", "Holiday", "Party", "a", "b", "c"}},
+				} {
+					step := resp.Steps[slices.Index(want, tt.line)]
+					if got := localItems(step, "week"); !slices.Equal(got, tt.week) {
+						t.Errorf("line %d: want week %q, got %q", tt.line, tt.week, got)
+					}
+					if got := localItems(step, "start"); !slices.Equal(got, tt.start) {
+						t.Errorf("line %d: want start %q, got %q", tt.line, tt.start, got)
+					}
 				}
 			},
 		},
@@ -475,6 +503,20 @@ func activeGoroutines(steps []serialize.Step, function string) []int64 {
 		}
 	}
 	return ids
+}
+
+// localItems returns the items of the slice called name in the step's top frame
+func localItems(step serialize.Step, name string) []string {
+	var items []string
+	for _, local := range step.GoroutinesData[0].Stacktrace[0].Locals {
+		if local.Name != name {
+			continue
+		}
+		for _, item := range local.Children {
+			items = append(items, item.Value)
+		}
+	}
+	return items
 }
 
 // findGoroutine returns the step's goroutine whose top user frame is in function

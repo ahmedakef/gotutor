@@ -40,7 +40,8 @@ func (v *Serializer) breakAtEveryStatement(ctx context.Context, opts Options) ([
 	if state.Exited {
 		return nil, nil
 	}
-	if err := v.createStatementBreakpoints(ctx, state, mainBreakpoint, opts.BinaryPath); err != nil {
+	tooEarly, err := v.createStatementBreakpoints(ctx, state, mainBreakpoint, opts.BinaryPath)
+	if err != nil {
 		return nil, err
 	}
 
@@ -59,6 +60,9 @@ func (v *Serializer) breakAtEveryStatement(ctx context.Context, opts Options) ([
 		}
 		if state.Err != nil {
 			return steps, fmt.Errorf("continue: %w", state.Err)
+		}
+		if g := state.SelectedGoroutine; g != nil && tooEarly[g.CurrentLoc.PC] {
+			continue
 		}
 		step, ok, err := v.stepAt(ctx, state, positions)
 		if err != nil {
@@ -122,8 +126,10 @@ func stoppedOnFatalError(state *api.DebuggerState) bool {
 }
 
 // createStatementBreakpoints puts a breakpoint on every statement of the user's file. state is
-// where the program stopped at mainBreakpoint.
-func (v *Serializer) createStatementBreakpoints(ctx context.Context, state *api.DebuggerState, mainBreakpoint *api.Breakpoint, binaryPath string) error {
+// where the program stopped at mainBreakpoint. It returns the addresses whose stops have to be
+// ignored, because the line before isn't done there (see early.go): a line breakpoint can be on one,
+// since delve picks its address.
+func (v *Serializer) createStatementBreakpoints(ctx context.Context, state *api.DebuggerState, mainBreakpoint *api.Breakpoint, binaryPath string) (map[uint64]bool, error) {
 	covered := map[uint64]bool{} // the addresses that have a breakpoint
 	for _, addr := range mainBreakpoint.Addrs {
 		covered[addr] = true
@@ -142,13 +148,13 @@ func (v *Serializer) createStatementBreakpoints(ctx context.Context, state *api.
 	// code on it, and skips the function's prologue
 	lines, err := v.lineCount(functions)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for line := 1; line <= lines; line++ {
 		bp, err := v.client.CreateBreakpoint(ctx, &api.Breakpoint{File: v.userFile, Line: line})
 		if err != nil {
 			if ctx.Err() != nil {
-				return context.Cause(ctx)
+				return nil, context.Cause(ctx)
 			}
 			// most lines have no code, and main's first line already has a breakpoint
 			continue
@@ -159,20 +165,21 @@ func (v *Serializer) createStatementBreakpoints(ctx context.Context, state *api.
 	}
 
 	if len(functions) == 0 {
-		return nil
+		return nil, nil
 	}
-	addrs, err := v.moreBreakpointAddrs(ctx, state, functions, covered)
+	addrs, tooEarly, err := v.moreBreakpointAddrs(ctx, state, functions, covered)
 	if err == nil && len(addrs) > 0 {
 		_, err = v.client.CreateBreakpoint(ctx, &api.Breakpoint{Name: "statements", Addrs: addrs})
 	}
 	if err != nil {
 		if ctx.Err() != nil {
-			return context.Cause(ctx)
+			return nil, context.Cause(ctx)
 		}
 		// the trace still works without them, see moreBreakpointAddrs for what's missing
 		v.logger.Warn().Err(err).Msg("create the breakpoints for loop headers and returns")
+		return nil, nil
 	}
-	return nil
+	return tooEarly, nil
 }
 
 // lineCount returns how many lines the user's file has
@@ -200,12 +207,14 @@ func (v *Serializer) lineCount(functions []function) (int, error) {
 //     header would show only on the first pass.
 //   - the instruction after each call, to show the caller's line again when the call returns, as
 //     the stepping tracer does: in `x := f()` the assignment happens after f's last line.
-func (v *Serializer) moreBreakpointAddrs(ctx context.Context, state *api.DebuggerState, functions []function, covered map[uint64]bool) ([]uint64, error) {
+//   - a line whose first statement is too early, in the middle of the line before it, needs one
+//     where its work really starts. The early addresses are returned too.
+func (v *Serializer) moreBreakpointAddrs(ctx context.Context, state *api.DebuggerState, functions []function, covered map[uint64]bool) (addrs []uint64, tooEarly map[uint64]bool, err error) {
 	slide, err := loadSlide(state, functions)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var addrs []uint64
+	tooEarly = map[uint64]bool{}
 	add := func(addr uint64) {
 		if !covered[addr] {
 			covered[addr] = true
@@ -218,16 +227,23 @@ func (v *Serializer) moreBreakpointAddrs(ctx context.Context, state *api.Debugge
 		if isGoWrapperName(fn.name) {
 			continue
 		}
+		insts, err := v.client.DisassemblePC(ctx, api.EvalScope{GoroutineID: -1}, fn.entry+slide, api.GoFlavour)
+		if err != nil {
+			return nil, nil, fmt.Errorf("disassemble %s: %w", fn.name, err)
+		}
+		runs := lineRuns(insts, v.userFile)
 		for _, st := range fn.statements {
 			// the prologue, and the stack growth check at the end of the function, are on its
 			// first line; the line breakpoint for it is after the prologue
-			if st.line != fn.firstLine {
-				add(st.addr + slide)
+			if st.line == fn.firstLine {
+				continue
 			}
-		}
-		insts, err := v.client.DisassemblePC(ctx, api.EvalScope{GoroutineID: -1}, fn.entry+slide, api.GoFlavour)
-		if err != nil {
-			return nil, fmt.Errorf("disassemble %s: %w", fn.name, err)
+			addr := st.addr + slide
+			if start, ok := workStart(runs, addr); ok {
+				tooEarly[addr] = true
+				addr = start
+			}
+			add(addr)
 		}
 		for _, inst := range insts {
 			if isCallOutsideRuntime(inst) {
@@ -236,7 +252,7 @@ func (v *Serializer) moreBreakpointAddrs(ctx context.Context, state *api.Debugge
 		}
 	}
 	slices.Sort(addrs)
-	return addrs, nil
+	return addrs, tooEarly, nil
 }
 
 // isCallOutsideRuntime reports whether inst calls a function that isn't in the runtime. Calls into
