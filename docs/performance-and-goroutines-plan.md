@@ -40,7 +40,7 @@ How it works:
 1. Stop at the `main.main` breakpoint, like the stepping tracer, so `init` code isn't traced.
 2. Put breakpoints on:
    - **Every line of the user's file**, with `CreateBreakpoint{File, Line}`. Delve picks the first statement of the line in each function, after the prologue.
-   - **Every other statement start** in the binary's DWARF line table (`serialize/statements.go`), the `is_stmt` addresses. A `for i := …; i < n; i++` header has three statements and only the first gets a line breakpoint, so without these the header shows only on the first pass. The statements on a function's first line are skipped: they're the prologue and the stack growth check.
+   - **Every other statement start** in the binary's DWARF line table (`serialize/statements.go`), the `is_stmt` addresses. A `for i := …; i < n; i++` header has three statements and only the first gets a line breakpoint, so without these the header shows only on the first pass. The statements on a function's first line are skipped: they're the prologue and the stack growth check. A statement that the compiler put inside the previous line's work is moved to where its line's own work starts (`serialize/early.go`).
    - **The instruction after each call** that isn't into the runtime, found by disassembling the user's functions. The caller's line then shows again when the call returns, like it does with Step: in `x := f()` the assignment happens after f's last line.
 
    All the extra addresses go into one breakpoint (`Addrs`). The binary's addresses are shifted by how far the program moved when it was loaded (macOS builds position-independent executables).

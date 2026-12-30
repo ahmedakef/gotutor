@@ -7,7 +7,7 @@ Changes that make a trace easier to follow for someone learning Go. The pictures
 | 1 | Mark the values the last step changed | Frontend only | Planned |
 | 2 | Explain why a goroutine is waiting | Frontend and backend | Implemented, except the deadlock message |
 | 3 | Show what a pointer points to | Frontend only | Implemented, except marking the target as changed (needs feature 1) |
-| 4 | Show each line's result on the right step (bug) | Tracer | Planned |
+| 4 | Show each line's result on the right step (bug) | Tracer | Implemented |
 | 5 | Say why the program crashed | Frontend only | Planned |
 | 6 | Show what's inside a channel | Frontend only | Planned |
 | 7 | Show which slices share an array | Frontend only | Planned |
@@ -17,8 +17,8 @@ Changes that make a trace easier to follow for someone learning Go. The pictures
 | 11 | Draw linked lists and trees | Frontend, long lists need the tracer | Planned |
 | 12 | Go to the next time a line runs | Frontend only | Planned |
 
-Suggested order for what's left: 4, 1, 5, 6, 8, 7, 12, 11.
-- 4 comes first because it's a bug, and because feature 1 would mark changes on the wrong step without it.
+Suggested order for what's left: 1, 5, 6, 8, 7, 12, 11.
+- 1 comes first because it helps on every step, and it finishes feature 3.
 - 5 and 6 are small and fix the two places where the page says nothing today: a crash and a channel.
 - 11 is last because it needs the most drawing code, and more data from the tracer for lists longer than three nodes.
 
@@ -121,7 +121,15 @@ Frontend only. The trace has the addresses already: `p` has `value: "13743900505
 - Many pointers at once, e.g. a linked list: drawing every arrow is too busy, so draw them only on hover and keep the "→ name" label always.
 - Two variables with the same address (a struct and its first field): prefer the outer one.
 
-## 4. Show each line's result on the right step (bug)
+## 4. Show each line's result on the right step (bug) (Implemented)
+The code is in `serialize/early.go` (finding the early instructions) and `breakpoints.go`. It's the first idea under "How" below, with these rules:
+- Instructions are early when they only change registers and the code around them, before and after, is another line's.
+- A block that the code jumps to, like a loop's body, is never early.
+- When in doubt, the breakpoint stays where it was.
+- Delve still puts its line breakpoint on the early instruction. The tracer ignores the stops there, and adds a breakpoint where the line's work starts.
+
+Checked by tracing on macOS (arm64). For Linux (amd64 and arm64) I only checked where the breakpoints go in the compiled programs, I haven't traced there.
+
 
 ### Problem
 Sometimes a step is recorded before the previous line has finished. In this program, line 10 appends `"Party"`. The step for line 11 should show it, but shows `start` with its old length, and `week[2]` as `"WedTh"`: a string that is half `"Wed"` and half `"Party"`. The right value only shows one step later. The step for line 12 is early in the same way.
@@ -262,7 +270,6 @@ Frontend only. A slice has the address of its first item (`base`), `len` and `ca
 - An array and a slice of it (`nums[2:5]`) share memory too, draw them the same way.
 - Only the first 10 items are recorded. Show the others as an empty box with "…".
 - One slice alone keeps today's view, there is nothing to explain.
-- This needs feature 4: `append` is where steps are recorded too early.
 
 ## 8. Show when each goroutine ran
 
