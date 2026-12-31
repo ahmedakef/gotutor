@@ -118,7 +118,7 @@ func TestWorkStart(t *testing.T) {
 func parseInstructions(t *testing.T, listing string) (insts api.AsmInstructions, statement, workStart uint64) {
 	t.Helper()
 	pc := uint64(0x1000)
-	for _, text := range strings.Split(strings.TrimSpace(listing), "\n") {
+	for text := range strings.SplitSeq(strings.TrimSpace(listing), "\n") {
 		text = strings.TrimSpace(text)
 		if rest, ok := strings.CutPrefix(text, "> "); ok {
 			text, statement = rest, pc
