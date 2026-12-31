@@ -1,0 +1,37 @@
+// Adapted from Go by Example by Mark McGranaghan, CC BY 3.0:
+// https://gobyexample.com/pointers
+package main
+
+import "fmt"
+
+type Player struct {
+	Name  string
+	Score int
+}
+
+// resetCopy gets a copy, so the caller's player stays the same.
+func resetCopy(p Player) {
+	p.Score = 0
+}
+
+// reset gets a pointer. Hover p to see what it points to.
+func reset(p *Player) {
+	p.Score = 0
+}
+
+func double(n *int) {
+	*n = *n * 2
+}
+
+func main() {
+	alice := Player{Name: "Alice", Score: 7}
+
+	resetCopy(alice)
+	fmt.Println("after resetCopy:", alice.Score)
+
+	double(&alice.Score) // a pointer to one field
+	fmt.Println("after double:", alice.Score)
+
+	reset(&alice)
+	fmt.Println("after reset:", alice.Score)
+}

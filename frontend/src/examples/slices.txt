@@ -1,0 +1,25 @@
+package main
+
+import "fmt"
+
+func main() {
+	week := []string{"Mon", "Tue", "Wed", "Thu", "Fri"}
+
+	// Slicing doesn't copy: these are views of week's array.
+	start := week[:2]
+	middle := week[1:4]
+
+	// So this changes week and start too.
+	middle[0] = "Holiday"
+	fmt.Println(week, start)
+
+	// There's room after start, so append writes over "Wed".
+	start = append(start, "Party")
+	fmt.Println(week)
+
+	// Now there isn't enough room: append copies start to a new array.
+	start = append(start, "Sat", "Sun", "Mon")
+	start[0] = "Free"
+	fmt.Println(week)
+	fmt.Println(start)
+}

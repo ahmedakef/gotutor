@@ -23,8 +23,10 @@ go-build:
 updateExample: go-build
 	go build  -gcflags='all=-N -l' -o example/source_debug example/main.go
 	./main exec example/source_debug
-	jq . output/steps.json > output/steps_formatted.json
-	mv output/steps_formatted.json output/steps.json
+	# every visitor downloads this file: leave out the runtime's own fields of channels, the site doesn't show them
+	jq -c 'walk(if type == "object" and .kind == 18 then .children |= map(select(.name | IN("qcount", "dataqsiz", "buf", "recvx", "closed"))) else . end)' \
+		output/steps.json > output/steps_small.json
+	mv output/steps_small.json output/steps.json
 	cp output/steps.json frontend/src/initialProgram
 	# the site gets the default program from this Elm module, jq turns it into an Elm string
 	printf '%s\n' \

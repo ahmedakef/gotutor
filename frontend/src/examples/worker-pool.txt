@@ -1,0 +1,36 @@
+// Adapted from Go by Example by Mark McGranaghan, CC BY 3.0:
+// https://gobyexample.com/worker-pools
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func worker(id int, jobs <-chan int, results chan<- int) {
+	for j := range jobs {
+		fmt.Println("worker", id, "started job", j)
+		time.Sleep(time.Second)
+		results <- j * 2
+	}
+}
+
+func main() {
+	const numJobs = 5
+	jobs := make(chan int, numJobs)
+	results := make(chan int, numJobs)
+
+	// The workers wait, because there are no jobs yet.
+	for id := 1; id <= 3; id++ {
+		go worker(id, jobs, results)
+	}
+
+	for j := 1; j <= numJobs; j++ {
+		jobs <- j
+	}
+	close(jobs)
+
+	for i := 1; i <= numJobs; i++ {
+		fmt.Println("result", <-results)
+	}
+}

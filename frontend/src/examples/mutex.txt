@@ -1,0 +1,33 @@
+// Adapted from Go by Example by Mark McGranaghan, CC BY 3.0:
+// https://gobyexample.com/mutexes
+package main
+
+import (
+	"fmt"
+	"sync"
+	"time"
+)
+
+type Container struct {
+	mu       sync.Mutex
+	Counters map[string]int
+}
+
+func (c *Container) inc(name string, wg *sync.WaitGroup) {
+	defer wg.Done()
+	c.mu.Lock() // only one goroutine gets past this line at a time
+	defer c.mu.Unlock()
+	time.Sleep(time.Second)
+	c.Counters[name]++
+}
+
+func main() {
+	c := Container{Counters: map[string]int{"a": 0, "b": 0}}
+	var wg sync.WaitGroup
+	wg.Add(3)
+	go c.inc("a", &wg)
+	go c.inc("a", &wg)
+	go c.inc("b", &wg)
+	wg.Wait()
+	fmt.Println(c.Counters)
+}

@@ -1,0 +1,17 @@
+package main
+
+import "fmt"
+
+// Each side waits for the other one to receive first, so both wait
+// forever. Can you fix it?
+func player(name string, in <-chan string, out chan<- string) {
+	out <- "ball from " + name
+	fmt.Println(name, "got", <-in)
+}
+
+func main() {
+	left := make(chan string)
+	right := make(chan string)
+	go player("Ann", left, right)
+	player("Bob", right, left)
+}

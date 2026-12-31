@@ -1,0 +1,30 @@
+// Adapted from Go by Example by Mark McGranaghan, CC BY 3.0:
+// https://gobyexample.com/select
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func send(message string, seconds int, ch chan<- string) {
+	time.Sleep(time.Duration(seconds) * time.Second)
+	ch <- message
+}
+
+func main() {
+	c1 := make(chan string)
+	c2 := make(chan string)
+	go send("one", 1, c1)
+	go send("two", 2, c2)
+
+	// select waits for both channels, and takes the first that's ready.
+	for range 2 {
+		select {
+		case msg := <-c1:
+			fmt.Println("received", msg)
+		case msg := <-c2:
+			fmt.Println("received", msg)
+		}
+	}
+}
