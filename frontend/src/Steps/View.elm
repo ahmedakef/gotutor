@@ -6,6 +6,8 @@ import Css.Global
 import Helpers.Hex
 import Html as UnSytyled
 import Html.Attributes
+import Html.Events
+import Html.Lazy
 import Html.Styled exposing (..)
 import Html.Styled.Attributes exposing (..)
 import Html.Styled.Events exposing (..)
@@ -18,6 +20,7 @@ import Steps.Crash as Crash exposing (Crash)
 import Steps.Decoder exposing (..)
 import Steps.Pointers as Pointers exposing (Pointee(..))
 import Steps.Steps exposing (..)
+import Steps.Timeline as Timeline
 import Steps.Waiting as Waiting exposing (Waiting)
 import Styles
 import Svg
@@ -423,25 +426,32 @@ stepControls stepsState =
 
         atEnd =
             not hasSteps || position >= total
-    in
-    div [ css [ Tw.flex_none, Tw.border_t, Tw.px_3, Tw.pt_1, Tw.pb_2 ] ]
-        [ div [ css [ Tw.flex, Tw.items_center, Tw.gap_3 ] ]
-            [ div [ css [ Tw.flex, Tw.items_center, Tw.gap_1 ] ]
-                [ stepButton "First step" (SliderChange 1) atStart (Icons.chevronFirst 16)
-                , stepButton "Previous step (←)" Prev atStart (Icons.chevronLeft 16)
-                , stepButton "Next step (→)" Next atEnd (Icons.chevronRight 16)
-                , stepButton "Last step" (SliderChange total) atEnd (Icons.chevronLast 16)
-                ]
-            , if hasSteps then
-                div [ css [ Tw.text_sm, Tw.text_color Tw.slate_500, Tw.tabular_nums, Tw.whitespace_nowrap ] ]
-                    [ text "Step "
-                    , span [ css [ Tw.font_semibold, Tw.text_color Tw.slate_900 ] ] [ text (String.fromInt position) ]
-                    , text (" / " ++ String.fromInt total)
-                    ]
 
-              else
-                div [ css [ Styles.muted, Tw.whitespace_nowrap ] ] [ text "Press Visualize to record steps" ]
-            , input
+        -- as wide as it gets, so that the slider doesn't move when the step gets another digit
+        positionWidth =
+            Css.property "min-width" (String.fromInt (String.length (String.fromInt total)) ++ "ch")
+
+        buttons =
+            div [ css [ Tw.flex, Tw.items_center, Tw.gap_3 ] ]
+                [ div [ css [ Tw.flex, Tw.items_center, Tw.gap_1 ] ]
+                    [ stepButton "First step" (SliderChange 1) atStart (Icons.chevronFirst 16)
+                    , stepButton "Previous step (←)" Prev atStart (Icons.chevronLeft 16)
+                    , stepButton "Next step (→)" Next atEnd (Icons.chevronRight 16)
+                    , stepButton "Last step" (SliderChange total) atEnd (Icons.chevronLast 16)
+                    ]
+                , if hasSteps then
+                    div [ css [ Tw.text_sm, Tw.text_color Tw.slate_500, Tw.tabular_nums, Tw.whitespace_nowrap ] ]
+                        [ text "Step "
+                        , span [ css [ Tw.inline_block, Tw.text_right, positionWidth, Tw.font_semibold, Tw.text_color Tw.slate_900 ] ] [ text (String.fromInt position) ]
+                        , text (" / " ++ String.fromInt total)
+                        ]
+
+                  else
+                    div [ css [ Styles.muted, Tw.whitespace_nowrap ] ] [ text "Press Visualize to record steps" ]
+                ]
+
+        slider style =
+            input
                 [ type_ "range"
                 , Html.Styled.Attributes.min "1"
                 , Html.Styled.Attributes.max (String.fromInt total)
@@ -449,13 +459,230 @@ stepControls stepsState =
                 , onInput (String.toInt >> Maybe.withDefault 1 >> SliderChange)
                 , disabled (not hasSteps)
                 , attribute "aria-label" "Execution step"
-                , css [ Tw.flex_1, Tw.min_w_0 ]
+                , css [ Tw.min_w_0, style ]
                 ]
                 []
-            ]
+    in
+    div [ css [ Tw.flex_none, Tw.border_t, Tw.px_3, Tw.pt_1, Tw.pb_2 ] ]
+        [ if List.length stepsState.timeline > 1 then
+            timelineView stepsState total buttons slider
+
+          else
+            div [ css [ Tw.flex, Tw.items_center, Tw.gap_3 ] ] [ buttons, slider Tw.flex_1 ]
         , p [ css [ Tw.text_color Tw.slate_400, Css.fontSize (Css.px 11) ] ]
             [ text "Your code is sent to our server for execution and cached to improve performance. We don't share it." ]
         ]
+
+
+{-| How many goroutines the timeline shows at first.
+-}
+timelineRows : Int
+timelineRows =
+    8
+
+
+{-| The buttons and the slider, and under them a row per goroutine with what it did at each step.
+Each step has a column as wide as all others, and the slider's gopher stands in the middle of its step's.
+-}
+timelineView : StepsState -> Int -> Html Msg -> (Css.Style -> Html Msg) -> Html Msg
+timelineView stepsState total buttons slider =
+    let
+        count =
+            List.length stepsState.timeline
+
+        shown =
+            if stepsState.showAllGoroutines then
+                stepsState.timeline
+
+            else
+                List.take timelineRows stepsState.timeline
+
+        -- the gopher is 40px wide, so its middle can't get closer than 20px to the slider's ends
+        sideRoom =
+            20
+
+        sliderInset =
+            "calc((100% - " ++ String.fromInt (2 * sideRoom) ++ "px) / " ++ String.fromInt (2 * total) ++ ")"
+
+        -- the slider stays in sight when there are many rows to scroll through
+        sticky =
+            Css.batch [ Css.position Css.sticky, Css.top Css.zero, Tw.z_10, Tw.bg_color Tw.white ]
+
+        rowView row =
+            let
+                label =
+                    "#" ++ String.fromInt row.id ++ " " ++ row.name
+            in
+            [ div
+                [ title
+                    (label
+                        ++ (case row.startedOn of
+                                Just line ->
+                                    ", started by the go statement on line " ++ String.fromInt line
+
+                                Nothing ->
+                                    ""
+                           )
+                    )
+                , css
+                    [ Styles.mono
+                    , Tw.text_xs
+                    , Tw.leading_5
+                    , Tw.text_color Tw.slate_700
+                    , Tw.truncate
+
+                    -- a long name doesn't make the column wider
+                    , Css.width Css.zero
+                    , Css.minWidth (Css.pct 100)
+                    ]
+                ]
+                [ text label ]
+            , div [ css [ Tw.relative, Tw.h_5, Tw.overflow_hidden, Css.margin2 Css.zero (Css.px sideRoom) ] ]
+                [ Html.Lazy.lazy2 timelineBars total row.bars |> Html.Styled.fromUnstyled
+                , div
+                    [ style "left" (percent (toFloat stepsState.position - 0.5) total)
+                    , css [ Tw.absolute, Tw.inset_y_0, Css.width (Css.px 2), Css.marginLeft (Css.px -1), Tw.bg_color Tw.slate_900, Tw.pointer_events_none ]
+                    ]
+                    []
+                ]
+            ]
+    in
+    div []
+        [ div
+            [ class "thin-scroll"
+            , css
+                [ Tw.grid
+                , Tw.grid_cols_1
+                , Bp.sm [ Css.property "grid-template-columns" "auto minmax(0, 1fr)" ]
+                , Tw.gap_x_3
+                , Tw.items_center
+                , Css.maxHeight (Css.vh 40)
+                , Tw.overflow_y_auto
+                , Tw.overscroll_contain
+                ]
+            ]
+            (div [ css [ Bp.sm [ sticky, Css.property "align-self" "stretch", Tw.flex, Tw.items_center ] ] ] [ buttons ]
+                :: div [ css [ sticky, Css.property "padding" ("0 " ++ sliderInset) ] ]
+                    [ slider (Css.batch [ Tw.block, Tw.w_full ]) ]
+                :: List.concatMap rowView shown
+            )
+        , div [ css [ Tw.flex, Tw.flex_wrap, Tw.items_center, Tw.gap_x_4, Tw.gap_y_1, Tw.py_1_dot_5, Styles.muted ] ]
+            [ timelineLegend Timeline.Running
+            , timelineLegend Timeline.Waiting
+            , timelineLegend Timeline.Ready
+            , span [ title "A step is a line that runs. A long time.Sleep can take as few steps as a short one." ] [ text "Counted in steps, not in time" ]
+            , if count > timelineRows then
+                button
+                    [ type_ "button"
+                    , onClick (ShowAllGoroutines (not stepsState.showAllGoroutines))
+                    , css [ Styles.buttonSecondary, Tw.h_6, Tw.px_2, Tw.text_xs ]
+                    ]
+                    [ text
+                        (if stepsState.showAllGoroutines then
+                            "Show the first " ++ String.fromInt timelineRows
+
+                         else
+                            "Show all " ++ String.fromInt count ++ " goroutines"
+                        )
+                    ]
+
+              else
+                text ""
+            ]
+        ]
+
+
+timelineLegend : Timeline.Doing -> Html msg
+timelineLegend doing =
+    let
+        look =
+            timelineLook doing
+    in
+    span [ css [ Tw.inline_flex, Tw.items_center, Tw.gap_1_dot_5 ] ]
+        [ span [ style "background" look.color, style "height" (String.fromInt look.height ++ "px"), css [ Tw.w_3, Tw.rounded_sm ] ] []
+        , text look.name
+        ]
+
+
+timelineLook : Timeline.Doing -> { name : String, color : String, height : Int }
+timelineLook doing =
+    case doing of
+        Timeline.Running ->
+            { name = "running", color = "#0891b2", height = 14 }
+
+        Timeline.Waiting ->
+            { name = "waiting", color = "#fdba74", height = 6 }
+
+        Timeline.Ready ->
+            { name = "ready, not its turn", color = "#cbd5e1", height = 6 }
+
+
+{-| part of total, in percent
+-}
+percent : Float -> Int -> String
+percent part total =
+    String.fromFloat (100 * part / toFloat total) ++ "%"
+
+
+{-| A goroutine's bars. They're the same at every step, so this is called lazily: a long trace has
+many. They have no elm-css styles, which would each need a class.
+-}
+timelineBars : Int -> List Timeline.Bar -> UnSytyled.Html Msg
+timelineBars total bars =
+    let
+        barView bar =
+            let
+                look =
+                    timelineLook bar.doing
+
+                last =
+                    bar.first + bar.count - 1
+            in
+            UnSytyled.div
+                [ Html.Attributes.title
+                    (look.name
+                        ++ (if bar.count == 1 then
+                                ", step " ++ String.fromInt bar.first
+
+                            else
+                                ", steps " ++ String.fromInt bar.first ++ " to " ++ String.fromInt last
+                           )
+                    )
+                , Html.Attributes.style "position" "absolute"
+                , Html.Attributes.style "top" "0"
+                , Html.Attributes.style "height" "100%"
+                , Html.Attributes.style "left" (percent (toFloat (bar.first - 1)) total)
+                , Html.Attributes.style "width" (percent (toFloat bar.count) total)
+                , Html.Attributes.style "cursor" "pointer"
+                , Html.Attributes.style "background-color" "transparent"
+                , Html.Attributes.style "background-repeat" "repeat-x"
+                , Html.Attributes.style "background-position" "0 50%"
+                , Html.Attributes.style "background-image"
+                    (if total <= 60 then
+                        -- a gap after each step
+                        "linear-gradient(to right, " ++ look.color ++ " calc(100% - 1px), transparent calc(100% - 1px))"
+
+                     else
+                        "linear-gradient(" ++ look.color ++ ", " ++ look.color ++ ")"
+                    )
+                , Html.Attributes.style "background-size" (percent 1 bar.count ++ " " ++ String.fromInt look.height ++ "px")
+                , Html.Events.on "click" (Json.map SliderChange (clickedStep bar))
+                ]
+                []
+    in
+    UnSytyled.div [ Html.Attributes.attribute "aria-hidden" "true" ] (List.map barView bars)
+
+
+{-| The step of the bar that was clicked, from where in the bar the click was.
+-}
+clickedStep : Timeline.Bar -> Json.Decoder Int
+clickedStep bar =
+    Json.map2
+        (\x width ->
+            bar.first + clamp 0 (bar.count - 1) (floor (x / Basics.max 1 width * toFloat bar.count))
+        )
+        (Json.field "offsetX" Json.float)
+        (Json.at [ "currentTarget", "offsetWidth" ] Json.float)
 
 
 stepButton : String -> Msg -> Bool -> Html Msg -> Html Msg

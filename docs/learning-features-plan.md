@@ -11,13 +11,13 @@ Changes that make a trace easier to follow for someone learning Go. The pictures
 | 5 | Say why the program crashed | Frontend only | Implemented |
 | 6 | Show what's inside a channel | Frontend only | Implemented, structs show only their type (needs the tracer) |
 | 7 | Show which slices share an array | Frontend only | Implemented |
-| 8 | Show when each goroutine ran | Frontend only | Planned |
+| 8 | Show when each goroutine ran | Frontend only | Implemented |
 | 9 | Show what a function returned | Tracer, backend pin and frontend | Not planned: complex for little value |
 | 10 | Draw the calls as a tree | Frontend, results need 9 | Not planned: complex for little value |
 | 11 | Draw linked lists and trees | Frontend, long lists need the tracer | Planned |
 | 12 | Go to the next time a line runs | Frontend only | Planned |
 
-Suggested order for what's left: 1, 8, 12, 11.
+Suggested order for what's left: 1, 12, 11.
 - 1 comes first because it helps on every step, and it finishes feature 3.
 - 11 is last because it needs the most drawing code, and more data from the tracer for lists longer than three nodes.
 
@@ -293,7 +293,14 @@ Frontend only. A slice has the address of its first item (`base`), `len` and `ca
 - Only the first 10 items are recorded. Show the others as an empty box with "…".
 - One slice alone keeps today's view, there is nothing to explain.
 
-## 8. Show when each goroutine ran
+## 8. Show when each goroutine ran (Implemented)
+The code is in `frontend/src/Steps/Timeline.elm` (what each goroutine did) and `View.elm` (`timelineView`). Differences from the plan below:
+- When the first argument is a channel, a pointer or another type that's long to write, the name shows the next one that isn't: `worker(…, 3)`.
+- The arguments are read at the first step the goroutine runs itself. Before that it may not have stored them yet.
+- With many goroutines, "Show all" makes the rows scroll under the slider, so the code stays in sight.
+- With up to 60 steps, each step has its own block. With more, a bar is drawn in one piece.
+- On a phone, the slider and the names are above the bars instead of next to them.
+
 
 ### Problem
 A step shows what every goroutine does at that moment, but not how they take turns. To see that two goroutines sleep at the same time, or that main waits for both, you have to go through all the steps and remember them.
