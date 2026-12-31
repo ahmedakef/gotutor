@@ -1,0 +1,21 @@
+package main
+
+import "fmt"
+
+// average crashes when there are no grades. Can you fix it?
+func average(grades []int) int {
+	sum := 0
+	for _, grade := range grades {
+		sum += grade
+	}
+	return sum / len(grades)
+}
+
+func main() {
+	class := map[string][]int{
+		"Ann": {80, 90},
+		"Bob": {},
+	}
+	fmt.Println("Ann:", average(class["Ann"]))
+	fmt.Println("Bob:", average(class["Bob"]))
+}

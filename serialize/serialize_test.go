@@ -21,7 +21,7 @@ var tracers = []serialize.Tracer{serialize.TracerBreakpoints, serialize.TracerSt
 func TestExecutionStepsOnlyContainsUserCode(t *testing.T) {
 	for _, tracer := range tracers {
 		t.Run(string(tracer), func(t *testing.T) {
-			resp, err := traceFile(t, "../example/main.go", serialize.Options{Tracer: tracer, StepLimit: 1000})
+			resp, err := traceFile(t, "testdata/hello/main.go", serialize.Options{Tracer: tracer, StepLimit: 1000})
 			if err != nil {
 				t.Fatalf("execution steps: %v", err)
 			}

@@ -1,0 +1,25 @@
+// Adapted from Go by Example by Mark McGranaghan, CC BY 3.0:
+// https://gobyexample.com/channel-buffering
+package main
+
+import (
+	"fmt"
+	"time"
+)
+
+func produce(messages chan<- string) {
+	for _, m := range []string{"wash", "dry", "fold", "iron"} {
+		messages <- m // waits when the buffer is full
+	}
+	close(messages) // no more values: the range in main ends
+}
+
+// Try it without the 2: produce then waits for main at every send.
+func main() {
+	messages := make(chan string, 2)
+	go produce(messages)
+	for m := range messages {
+		time.Sleep(time.Second) // slower, so the buffer fills up
+		fmt.Println(m)
+	}
+}
