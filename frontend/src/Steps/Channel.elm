@@ -18,7 +18,12 @@ type Channel
         }
 
 
-{-| The channel in a variable, or Nothing if it isn't one.
+{-| The channel in a variable, or Nothing if it isn't one, or if what's recorded can't be a channel.
+
+A goroutine can be paused while it leaves its function, when its variables' memory is already used for
+something else. Its channels then have random numbers in them. Those can be so big that adding 1 doesn't
+change them, and then List.range never ends.
+
 -}
 fromVariable : Variable -> Maybe Channel
 fromVariable ((VariableI v) as variable) =
@@ -43,22 +48,27 @@ fromVariable ((VariableI v) as variable) =
                     |> Maybe.map (\(VariableI array) -> array.children)
                     |> Maybe.withDefault []
         in
-        Maybe.map3
-            (\count size first ->
-                Channel
-                    { count = count
-                    , size = size
-                    , closed = number "closed" |> Maybe.map ((/=) 0) |> Maybe.withDefault False
-                    , values =
-                        -- the buffer is a ring: after its end, the values go on at its start.
-                        -- The other slots have old values.
-                        List.range first (first + Basics.min count maxSlots - 1)
-                            |> List.map (\i -> List.drop (modBy (Basics.max 1 size) i) buffer |> List.head)
-                    }
-            )
-            (number "qcount")
-            (number "dataqsiz")
-            (number "recvx")
+        case [ number "qcount", number "dataqsiz", number "recvx", number "closed" ] of
+            [ Just count, Just size, Just first, Just closed ] ->
+                if count <= size && first < Basics.max 1 size && closed <= 1 then
+                    Just
+                        (Channel
+                            { count = count
+                            , size = size
+                            , closed = closed == 1
+                            , values =
+                                -- the buffer is a ring: after its end, the values go on at its start.
+                                -- The other slots have old values.
+                                List.range 0 (Basics.min count maxSlots - 1)
+                                    |> List.map (\i -> List.drop (modBy (Basics.max 1 size) (first + i)) buffer |> List.head)
+                            }
+                        )
+
+                else
+                    Nothing
+
+            _ ->
+                Nothing
 
 
 isChannel : Variable -> Bool
