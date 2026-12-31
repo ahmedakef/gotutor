@@ -7,6 +7,7 @@ import Http
 import Json.Encode
 import Steps.Decoder exposing (..)
 import Steps.DefaultProgram as DefaultProgram
+import Steps.Timeline as Timeline
 import Task
 
 
@@ -45,7 +46,7 @@ defaultProgram =
 -}
 initialState : Mode -> String -> StepsState
 initialState mode sourceCode =
-    StepsState mode emptyExecutionResponse 0 sourceCode Nothing (Scroll 0 0) Nothing Nothing Nothing { showOnlyExportedFields = True, showMemoryAddresses = False } Nothing
+    StepsState mode emptyExecutionResponse 0 sourceCode Nothing (Scroll 0 0) Nothing Nothing Nothing { showOnlyExportedFields = True, showMemoryAddresses = False } Nothing [] False
 
 
 {-| Whether two programs are the same, ignoring the whitespace around them and line endings.
@@ -79,6 +80,8 @@ type alias StepsState =
     , shareUrl : Maybe String
     , config : Config
     , pointing : Maybe Pointing -- the pointer under the mouse
+    , timeline : List Timeline.Row -- of executionResponse's steps, see withResponse
+    , showAllGoroutines : Bool -- whether the timeline shows every goroutine, not only the first few
     }
 
 
@@ -158,6 +161,7 @@ type Msg
     | ScrollResult (Result Browser.Dom.Error ())
     | PointAt String (List String)
     | StopPointing
+    | ShowAllGoroutines Bool
     | GotArrow String (Result Browser.Dom.Error Arrow)
 
 
@@ -274,6 +278,13 @@ getSharedCode id =
 shareUrl : String -> String
 shareUrl id =
     "https://gotutor.dev/?id=" ++ id
+
+
+{-| The state with a new trace. The timeline is made here, once per trace: it goes over all the steps.
+-}
+withResponse : ExecutionResponse -> StepsState -> StepsState
+withResponse response stepsState =
+    { stepsState | executionResponse = response, timeline = Timeline.rows response.steps, showAllGoroutines = False }
 
 
 goToPosition : StepsState -> Int -> ( State, Cmd Msg )
@@ -444,13 +455,13 @@ update msg state env =
                 GotExecutionResponse gotExecutionStepsResponseResult ->
                     case gotExecutionStepsResponseResult of
                         Ok executionResponse ->
-                            ( Success { successState | executionResponse = executionResponse, position = 1, mode = View, errorMessage = Nothing, programError = Nothing, pointing = Nothing }, Cmd.none )
+                            ( Success (withResponse executionResponse { successState | position = 1, mode = View, errorMessage = Nothing, programError = Nothing, pointing = Nothing }), Cmd.none )
 
                         Err err ->
                             case successState.mode of
                                 WaitingSteps ->
                                     -- waiting after clicking visualize
-                                    ( Success { successState | mode = Edit, executionResponse = emptyExecutionResponse, position = 0, errorMessage = Just err, programError = Just err }, Cmd.none )
+                                    ( Success (withResponse emptyExecutionResponse { successState | mode = Edit, position = 0, errorMessage = Just err, programError = Just err }), Cmd.none )
 
                                 _ ->
                                     ( Success { successState | mode = Edit, errorMessage = Just ("Error while getting execution steps: " ++ err) }, Cmd.none )
@@ -497,7 +508,7 @@ update msg state env =
                     ( Success { successState | scroll = scroll }, Cmd.none )
 
                 Visualize ->
-                    ( Success { successState | mode = WaitingSteps, executionResponse = emptyExecutionResponse, position = 0 }, getSteps successState.sourceCode env )
+                    ( Success (withResponse emptyExecutionResponse { successState | mode = WaitingSteps, position = 0 }), getSteps successState.sourceCode env )
 
                 Next ->
                     goToPosition successState (successState.position + 1)
@@ -531,6 +542,9 @@ update msg state env =
 
                 PointAt from to ->
                     ( Success { successState | pointing = Just { from = from, arrow = Nothing } }, measureArrow from to )
+
+                ShowAllGoroutines showAll ->
+                    ( Success { successState | showAllGoroutines = showAll }, Cmd.none )
 
                 StopPointing ->
                     ( Success { successState | pointing = Nothing }, Cmd.none )
