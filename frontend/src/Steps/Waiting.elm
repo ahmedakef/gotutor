@@ -1,4 +1,4 @@
-module Steps.Waiting exposing (Waiting, channelName, explain, userLine, waiting, waitingLines)
+module Steps.Waiting exposing (Waiting, channelName, explain, names, userLine, waiting, waitingLines)
 
 {-| Explains, in plain words, what a goroutine that's blocked is waiting for.
 The runtime's words for it, e.g. "chan receive" or "semacquire", are in the goroutine's status.
@@ -103,6 +103,32 @@ notWaiting =
 waitingLines : List GoroutinesData -> List Int
 waitingLines goroutines =
     List.filterMap (\goroutine -> waiting [] goroutines goroutine |> Maybe.andThen .line) goroutines
+
+
+{-| What to call the goroutines with these ids, e.g. "main", "#6 and #7", or "8 goroutines"
+-}
+names : List Int -> String
+names ids =
+    let
+        name id =
+            if id == 1 then
+                "main"
+
+            else
+                "#" ++ String.fromInt id
+    in
+    case ids of
+        [ a ] ->
+            name a
+
+        [ a, b ] ->
+            name a ++ " and " ++ name b
+
+        [ a, b, c ] ->
+            name a ++ ", " ++ name b ++ " and " ++ name c
+
+        _ ->
+            String.fromInt (List.length ids) ++ " goroutines"
 
 
 {-| The line of the user's code the goroutine is on.

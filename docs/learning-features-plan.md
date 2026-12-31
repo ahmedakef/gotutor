@@ -9,7 +9,7 @@ Changes that make a trace easier to follow for someone learning Go. The pictures
 | 3 | Show what a pointer points to | Frontend only | Implemented, except marking the target as changed (needs feature 1) |
 | 4 | Show each line's result on the right step (bug) | Tracer | Implemented |
 | 5 | Say why the program crashed | Frontend only | Implemented |
-| 6 | Show what's inside a channel | Frontend only | Planned |
+| 6 | Show what's inside a channel | Frontend only | Implemented, structs show only their type (needs the tracer) |
 | 7 | Show which slices share an array | Frontend only | Planned |
 | 8 | Show when each goroutine ran | Frontend only | Planned |
 | 9 | Show what a function returned | Tracer, backend pin and frontend | Not planned: complex for little value |
@@ -17,9 +17,8 @@ Changes that make a trace easier to follow for someone learning Go. The pictures
 | 11 | Draw linked lists and trees | Frontend, long lists need the tracer | Planned |
 | 12 | Go to the next time a line runs | Frontend only | Planned |
 
-Suggested order for what's left: 1, 6, 8, 7, 12, 11.
+Suggested order for what's left: 1, 8, 7, 12, 11.
 - 1 comes first because it helps on every step, and it finishes feature 3.
-- 6 is small and fixes a place where the page says nothing today: a channel.
 - 11 is last because it needs the most drawing code, and more data from the tracer for lists longer than three nodes.
 
 ## 1. Mark the values the last step changed
@@ -210,7 +209,14 @@ The deadlock row finishes feature 2. Who waits where has to come from `stderr` (
 - A trace that stopped at the step or time limit isn't a crash either. It has a `stopReason` and keeps today's message.
 - The program can print "panic: " to `stderr` itself. Only show the message when a `goroutine N [` line follows.
 
-## 6. Show what's inside a channel
+## 6. Show what's inside a channel (Implemented)
+The code is in `frontend/src/Steps/Channel.elm` (reading the channel) and `View.elm` (`channelView`). What a trace really has differs from the plan below:
+- Structs are never recorded in a channel, not only when the channel is a field: a box shows only the type, e.g. `Job`. Values in a `chan any` or `chan error` show only their type too. To show what's in them, the tracer has to record one level more for channels.
+- The first 64 slots of a buffer are recorded, not 10. At most 10 boxes are drawn, then "…". A value that isn't recorded shows as "?".
+- The value a goroutine wants to send is also shown when it's a field (`job.ID`) or written in the code (`42`, `"hi"`). It isn't when the line has two sends.
+- More than three goroutines that wait to send, or to receive, share a line: "4 goroutines wait to send".
+- A `nil` channel says so. The variables a closure takes from outside aren't loaded on its first line and look `nil` there, so nothing is shown on that line.
+
 
 ### Problem
 A channel shows as `jobs = {chan string}` and nothing else. That's the part of Go people most want to see: what is in the buffer, whether it's full, and who waits for it. With "Exported fields only" off it's worse, because the runtime's own fields show up (`qcount`, `dataqsiz`, `sendx`, …).
