@@ -12,6 +12,7 @@ import Html.Styled.Events exposing (..)
 import Html.Styled.Keyed as Keyed
 import Icons
 import Json.Decode as Json
+import Steps.Arrays as Arrays
 import Steps.Channel as Channel
 import Steps.Crash as Crash exposing (Crash)
 import Steps.Decoder exposing (..)
@@ -101,6 +102,7 @@ spinner size =
 
 type alias VisualizeState =
     { lastStep : Maybe Step
+    , previousStep : Maybe Step -- the one before lastStep
     , stdout : String
     , stderr : String
     , duration : String
@@ -124,11 +126,13 @@ stateToVisualize stepsState =
         response =
             stepsState.executionResponse
 
-        lastStep =
+        stepsBackwards =
             response.steps
                 |> List.take stepsState.position
                 |> List.reverse
-                |> List.head
+
+        lastStep =
+            List.head stepsBackwards
 
         packageVars =
             lastStep |> Maybe.map .packageVars |> Maybe.withDefault []
@@ -141,6 +145,7 @@ stateToVisualize stepsState =
             stepsState.position >= List.length response.steps
     in
     { lastStep = lastStep
+    , previousStep = List.drop 1 stepsBackwards |> List.head
     , stdout = response.stdout
     , stderr = response.stderr
     , duration = response.duration
@@ -566,7 +571,7 @@ statePane state =
             ]
             [ backendStateView state
             , globalsView { vars | scope = Pointers.globalScope } state.packageVars
-            , goroutinesView vars state.packageVars goroutines
+            , goroutinesView vars state.packageVars goroutines (sharedArrays vars state.previousStep state.packageVars goroutines)
             , case state.pointing |> Maybe.andThen .arrow of
                 Just a ->
                     arrowView a
@@ -769,8 +774,8 @@ globalsView ctx vars =
             ]
 
 
-goroutinesView : VarsContext -> List Variable -> List GoroutinesData -> Html Msg
-goroutinesView ctx globals goroutinesData =
+goroutinesView : VarsContext -> List Variable -> List GoroutinesData -> List ( String, Html Msg ) -> Html Msg
+goroutinesView ctx globals goroutinesData moreCards =
     let
         note =
             if List.length goroutinesData >= 100 then
@@ -811,8 +816,243 @@ goroutinesView ctx globals goroutinesData =
                         )
                     )
                     goroutines
+                    ++ moreCards
                 )
             ]
+
+
+{-| Cards with the arrays that slices share, and with what append did to such slices since the previous
+step. Each has a key, for the grid they're in.
+-}
+sharedArrays : VarsContext -> Maybe Step -> List Variable -> List GoroutinesData -> List ( String, Html Msg )
+sharedArrays ctx previousStep globals goroutines =
+    let
+        showField =
+            isShownField ctx.config
+
+        moves =
+            case previousStep of
+                Just step ->
+                    Arrays.moves showField
+                        ctx.sourceLines
+                        { globals = step.packageVars, goroutines = step.goroutinesData }
+                        { globals = globals, goroutines = goroutines }
+
+                Nothing ->
+                    []
+    in
+    -- the arrays come first, so they stay where they were when append moves a slice
+    List.map (\array -> ( "array-" ++ String.fromInt array.base, sharedArrayView ctx array )) (Arrays.shared showField globals goroutines)
+        ++ List.map (\move -> ( "moved-" ++ move.name, movedSliceView move )) moves
+
+
+movedSliceView : Arrays.Move -> Html msg
+movedSliceView move =
+    div [ attribute "role" "status", css [ Styles.alertInfo ] ]
+        (inlineCode move.name
+            :: text " needed more room, so append copied it to a new array. Changing it doesn't change "
+            :: namesView "the other slices" move.others
+            ++ [ text " anymore." ]
+        )
+
+
+inlineCode : String -> Html msg
+inlineCode name =
+    code [ css [ Styles.mono ] ] [ text name ]
+
+
+{-| Names in a sentence, e.g. "week, start and middle", or many if there are more than 3.
+-}
+namesView : String -> List String -> List (Html msg)
+namesView many names =
+    case names of
+        [ a ] ->
+            [ inlineCode a ]
+
+        [ a, b ] ->
+            [ inlineCode a, text " and ", inlineCode b ]
+
+        [ a, b, c ] ->
+            [ inlineCode a, text ", ", inlineCode b, text " and ", inlineCode c ]
+
+        _ ->
+            [ text many ]
+
+
+{-| An array, with a bar under the part each slice covers.
+-}
+sharedArrayView : VarsContext -> Arrays.Shared -> Html msg
+sharedArrayView ctx array =
+    let
+        columns_ =
+            List.length array.cells
+
+        -- everything is in one grid, so the bars line up with the cells: the row, and the columns from
+        -- start up to end, both counted from 0
+        place row start end =
+            Css.batch
+                [ Css.property "grid-row" (String.fromInt (row + 1))
+                , Css.property "grid-column" (String.fromInt (start + 1) ++ " / " ++ String.fromInt (end + 1))
+                ]
+
+        indexView i cell =
+            div [ css [ place 0 i (i + 1), Tw.text_center, Tw.text_color Tw.slate_400, Css.fontSize (Css.px 10) ] ]
+                [ case cell of
+                    Arrays.Rest _ ->
+                        text ""
+
+                    _ ->
+                        text (String.fromInt i)
+                ]
+
+        cellView i cell =
+            let
+                box style attributes =
+                    div
+                        (css
+                            [ place 1 i (i + 1)
+                            , Tw.border
+                            , Tw.border_color Tw.slate_400
+                            , Tw.px_1
+                            , Tw.text_center
+                            , Tw.truncate
+                            , Css.maxWidth (Css.rem 9)
+                            , Css.minHeight (Css.rem 1.625)
+                            , Css.lineHeight (Css.rem 1.5)
+                            , Tw.mb_0_dot_5
+                            , if i > 0 then
+                                Css.marginLeft (Css.px -1)
+
+                              else
+                                Css.batch []
+                            , style
+                            ]
+                            :: attributes
+                        )
+            in
+            case cell of
+                Arrays.Item item ->
+                    box (Tw.bg_color Tw.white) [] [ valueInShort ctx item ]
+
+                Arrays.NotRecorded ->
+                    box (Tw.bg_color Tw.white) [ title "This item isn't recorded" ] [ text "?" ]
+
+                Arrays.Unused ->
+                    box (Tw.bg_color Tw.slate_100) [ title "Room for one more item" ] []
+
+                Arrays.Rest count ->
+                    box (Tw.bg_color Tw.white) [ title (String.fromInt count ++ " more") ] [ text "…" ]
+
+        viewRow i v =
+            let
+                explanation =
+                    if v.isArray then
+                        "An array of " ++ String.fromInt v.len ++ " items"
+
+                    else
+                        "len: "
+                            ++ String.fromInt v.len
+                            ++ ", cap: "
+                            ++ String.fromInt v.cap
+                            ++ (if v.cap > v.len then
+                                    ", so append has room for " ++ String.fromInt (v.cap - v.len) ++ " more"
+
+                                else
+                                    ", so the next append moves it to a new array"
+                               )
+
+                bar start end style =
+                    if end > start then
+                        div
+                            [ title explanation
+                            , css
+                                [ place (i + 2) start end
+                                , Tw.rounded
+                                , Tw.border
+                                , Css.height (Css.rem 1.375)
+                                , Css.margin4 (Css.px 4) (Css.px 1) Css.zero (Css.px 1)
+                                , style
+                                ]
+                            ]
+                            []
+
+                    else
+                        text ""
+
+                -- the name can be longer than the bar. When it doesn't fit between the bar's start and the
+                -- array's end, it goes to the left from the bar's end. A character is about 7px wide, a
+                -- column at least 32px.
+                side =
+                    if v.start > 0 && String.length v.name * 7 + 16 > (columns_ - v.start) * 32 then
+                        Css.right Css.zero
+
+                    else
+                        Css.left Css.zero
+            in
+            [ bar v.start v.end (Css.batch [ Tw.bg_color Tw.cyan_100, Tw.border_color Tw.cyan_600 ])
+            , bar v.end v.roomEnd (Css.batch [ Tw.border_dashed, Tw.border_color Tw.slate_400 ])
+            , div
+                [ css [ place (i + 2) v.start (Basics.max (v.start + 1) v.roomEnd), Tw.relative, Tw.pointer_events_none, Css.marginTop (Css.px 4) ] ]
+                [ span
+                    [ css
+                        [ -- it doesn't make the columns wider
+                          Tw.absolute
+                        , side
+                        , Tw.px_2
+                        , Tw.whitespace_nowrap
+                        , Tw.text_color Tw.cyan_900
+                        , Css.lineHeight (Css.rem 1.375)
+                        ]
+                    ]
+                    [ text v.name ]
+                ]
+            ]
+
+        hasRoom =
+            List.any (\v -> v.roomEnd > v.end) array.views
+
+        isStruct cell =
+            case cell of
+                Arrays.Item (VariableI item) ->
+                    item.kind == structKind
+
+                _ ->
+                    False
+    in
+    div
+        [ css
+            [ Styles.card
+            , Tw.p_3
+            , Tw.min_w_0
+            , if columns_ > 6 || List.any isStruct array.cells then
+                -- it needs the pane's whole width
+                Css.property "grid-column" "1 / -1"
+
+              else
+                Css.batch []
+            ]
+        ]
+        [ h3 [ css [ Tw.text_sm, Tw.font_semibold, Tw.text_color Tw.slate_900, Tw.mb_2 ] ]
+            (namesView (String.fromInt (List.length array.names) ++ " variables") array.names ++ [ text " share one array" ])
+        , div [ class "thin-scroll", css [ Styles.mono, Css.fontSize (Css.px 12), Tw.overflow_x_auto ] ]
+            [ div
+                [ css [ Tw.grid, Css.property "grid-template-columns" ("repeat(" ++ String.fromInt columns_ ++ ", minmax(2rem, auto))") ] ]
+                (List.indexedMap indexView array.cells
+                    ++ List.indexedMap cellView array.cells
+                    ++ List.concat (List.indexedMap viewRow array.views)
+                )
+            ]
+        , if array.hidden > 0 then
+            p [ css [ Styles.muted, Tw.text_xs, Tw.mt_2 ] ] [ text ("And " ++ String.fromInt array.hidden ++ " more, not drawn.") ]
+
+          else
+            text ""
+        , if hasRoom then
+            p [ css [ Styles.muted, Tw.text_xs, Tw.mt_2 ] ] [ text "Dashed: room append can use before it has to move the slice to a new array." ]
+
+          else
+            text ""
+        ]
 
 
 goroutineView : VarsContext -> Maybe Waiting -> GoroutinesData -> Html Msg

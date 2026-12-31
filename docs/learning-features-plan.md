@@ -10,14 +10,14 @@ Changes that make a trace easier to follow for someone learning Go. The pictures
 | 4 | Show each line's result on the right step (bug) | Tracer | Implemented |
 | 5 | Say why the program crashed | Frontend only | Implemented |
 | 6 | Show what's inside a channel | Frontend only | Implemented, structs show only their type (needs the tracer) |
-| 7 | Show which slices share an array | Frontend only | Planned |
+| 7 | Show which slices share an array | Frontend only | Implemented |
 | 8 | Show when each goroutine ran | Frontend only | Planned |
 | 9 | Show what a function returned | Tracer, backend pin and frontend | Not planned: complex for little value |
 | 10 | Draw the calls as a tree | Frontend, results need 9 | Not planned: complex for little value |
 | 11 | Draw linked lists and trees | Frontend, long lists need the tracer | Planned |
 | 12 | Go to the next time a line runs | Frontend only | Planned |
 
-Suggested order for what's left: 1, 8, 7, 12, 11.
+Suggested order for what's left: 1, 8, 12, 11.
 - 1 comes first because it helps on every step, and it finishes feature 3.
 - 11 is last because it needs the most drawing code, and more data from the tracer for lists longer than three nodes.
 
@@ -253,7 +253,14 @@ Never show the runtime's fields, whatever the "Exported fields only" setting.
 - Structs in a channel that is itself a field (`s.jobs`) have no fields in the trace, because of the depth limit (`MaxVariableRecurse`). Show an empty box with the type.
 - `select` isn't in `waitingOnChannel`, so a goroutine in a select isn't listed.
 
-## 7. Show which slices share an array
+## 7. Show which slices share an array (Implemented)
+The code is in `frontend/src/Steps/Arrays.elm` (finding them) and `View.elm` (`sharedArrayView`). Differences from the plan below:
+- The card comes after the goroutines' cards, so with one goroutine it's next to it, and the page doesn't jump when it appears.
+- Slices in different functions say where they are: `nums in main` and `part in sum (#6)`. Slices in structs, maps and other slices count too: `stack.Items`, `rows[1]`. Fields that "Exported fields only" hides don't.
+- At most 12 items are drawn, then "…" for the rest. At most 8 slices are drawn, for deep recursion.
+- The size of an item is known for Go's basic types, so a slice with one item works too. Other types need a slice with two recorded items, like the plan says.
+- The note about `append` only shows for a slice that shared its array, on the step after the `append`. A slice that grows alone has nothing to warn about. It's found from the line: `start = append(start, …)`.
+
 
 ### Problem
 `middle[0] = "Holiday"` also changes `week[1]`, because both slices are views of the same array. This surprises almost everyone who learns Go, and the page doesn't help: it shows three separate slices with a `len` and a `cap`. Whether `append` writes over another slice's value or moves to a new array can't be seen either.
