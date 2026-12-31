@@ -15,9 +15,9 @@ Changes that make a trace easier to follow for someone learning Go. The pictures
 | 9 | Show what a function returned | Tracer, backend pin and frontend | Not planned: complex for little value |
 | 10 | Draw the calls as a tree | Frontend, results need 9 | Not planned: complex for little value |
 | 11 | Draw linked lists and trees | Frontend, long lists need the tracer | Planned |
-| 12 | Go to the next time a line runs | Frontend only | Planned |
+| 12 | Go to the next time a line runs | Frontend only | Implemented |
 
-Suggested order for what's left: 1, 12, 11.
+Suggested order for what's left: 1, 11.
 - 1 comes first because it helps on every step, and it finishes feature 3.
 - 11 is last because it needs the most drawing code, and more data from the tracer for lists longer than three nodes.
 
@@ -369,7 +369,15 @@ The trace only has the first three nodes from each pointer, because of `MaxVaria
 - A cycle: draw the arrow back to the node that's already there.
 - A node nobody points to anymore disappears. That's right, and worth a note: Go's garbage collector will free it.
 
-## 12. Go to the next time a line runs
+## 12. Go to the next time a line runs (Implemented)
+The code is in `frontend/src/Steps/Lines.elm` (the steps of each line, and the lines that didn't run) and `View.elm` (`pickedLineView`, `sliderTicks`). Differences from the plan below:
+- The label is right after the line's code, like the crash's. On a line that's too long for that, it stays at the right edge.
+- After the last time, a click goes back to the first one. The arrows stop there.
+- When you move to a step on another line, the label says "runs 9 times", and the ticks stay.
+- Clicking a blank line, a comment or a brace removes the label and the ticks.
+- "This line didn't run" only shows when that's certain. Some lines run without a step, like `select {`, a declaration, or an `if` on a constant, so clicking one that has no step shows nothing.
+- When the trace was cut short, or the program has code that runs before `main` (an `init` function, or a call in a global variable's value), it says "this line didn't run in these steps". There are no steps for that code.
+
 
 ### Problem
 Long traces are slow to move through. The slider has up to 1000 steps, and there is no way to ask "when does this line run again?". In a loop you press → until the line comes back.

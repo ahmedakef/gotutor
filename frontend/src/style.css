@@ -2,7 +2,7 @@
     --main-bg-color: #007d9c;
     --brand: #007d9c;
     --brand-bright: #00add8;
-    --slider-track-color: #e2e8f0;
+    --slider-track-color: rgba(148, 163, 184, 0.28); /* see-through, for the ticks behind it */
     /* the textarea's left padding is derived from these so it stays aligned with the highlighted code */
     --code-pad: 5px;
     --gutter-w: 4ch;
