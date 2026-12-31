@@ -18,6 +18,7 @@ import Steps.Arrays as Arrays
 import Steps.Channel as Channel
 import Steps.Crash as Crash exposing (Crash)
 import Steps.Decoder exposing (..)
+import Steps.Lines as Lines
 import Steps.Pointers as Pointers exposing (Pointee(..))
 import Steps.Steps exposing (..)
 import Steps.Timeline as Timeline
@@ -199,7 +200,7 @@ editorPane stepsState state =
             ]
         ]
         [ editorToolbar stepsState state
-        , codeView state
+        , codeView stepsState state
         , stepControls stepsState
         ]
 
@@ -252,8 +253,8 @@ editorToolbar stepsState state =
         ]
 
 
-codeView : VisualizeState -> Html Msg
-codeView state =
+codeView : StepsState -> VisualizeState -> Html Msg
+codeView stepsState state =
     let
         currentLine =
             Maybe.withDefault 0 state.currentLine
@@ -305,7 +306,7 @@ codeView state =
                 [ Css.property "will-change" "transform"
                 , Css.pointerEvents Css.none
                 , if state.mode == View then
-                    Css.Global.descendants (List.map (crashMarkStyle state.sourceCode) crashMarks)
+                    Css.Global.descendants (unrunLineStyle stepsState.pickedLine ++ List.map (crashMarkStyle state.sourceCode) crashMarks)
 
                   else
                     Css.batch []
@@ -337,6 +338,14 @@ codeView state =
                     (Json.at [ "target", "scrollLeft" ] Json.float)
                     |> Json.map OnScroll
                 )
+            , on "click" (Json.map LineClicked clickedLine)
+            , title
+                (if state.mode == View then
+                    "Click a line to go to the next time it runs"
+
+                 else
+                    ""
+                )
             , value state.sourceCode
             , readonly (not (state.mode == Edit))
             , id "code-textarea"
@@ -358,6 +367,164 @@ codeView state =
                 ]
             ]
             []
+        , case ( state.mode, stepsState.pickedLine ) of
+            ( View, Just picked ) ->
+                pickedLineView stepsState crashMarks picked
+
+            _ ->
+                text ""
+        ]
+
+
+{-| The line of the code that was clicked, from where the click put the cursor. It fails when the
+click selected text, e.g. to copy it.
+-}
+clickedLine : Json.Decoder Int
+clickedLine =
+    Json.map3
+        (\start end code ->
+            if start == end then
+                Json.succeed (List.length (String.indexes "\n" (String.left start code)) + 1)
+
+            else
+                Json.fail "text is selected"
+        )
+        (Json.at [ "target", "selectionStart" ] Json.int)
+        (Json.at [ "target", "selectionEnd" ] Json.int)
+        (Json.at [ "target", "value" ] Json.string)
+        |> Json.andThen identity
+
+
+{-| Grays the line that was clicked when it didn't run.
+-}
+unrunLineStyle : Maybe Lines.Picked -> List Css.Global.Snippet
+unrunLineStyle picked =
+    case picked of
+        Just (Lines.DidNotRun line _) ->
+            [ Css.Global.selector (".elmsh-line:nth-child(" ++ String.fromInt line ++ ")") [ Tw.bg_color Tw.slate_100 ] ]
+
+        _ ->
+            []
+
+
+{-| The label of the line that was clicked: which time it runs, with buttons for the times before and
+after, or that it didn't run. It's over the textarea, so that the buttons can be clicked, and moves with it.
+-}
+pickedLineView : StepsState -> List Crash.Mark -> Lines.Picked -> Html Msg
+pickedLineView stepsState crashMarks picked =
+    let
+        position =
+            stepsState.position
+
+        timeButton label step iconHtml =
+            button
+                [ type_ "button"
+                , onClick (SliderChange (Maybe.withDefault position step))
+                , disabled (step == Nothing)
+                , title label
+                , attribute "aria-label" label
+                , css
+                    [ Tw.inline_flex
+                    , Tw.items_center
+                    , Tw.justify_center
+                    , Tw.w_5
+                    , Tw.h_full
+                    , Tw.p_0
+                    , Tw.bg_color Tw.transparent
+                    , Tw.rounded_full
+                    , Tw.cursor_pointer
+                    , Css.hover [ Tw.bg_color Tw.cyan_600 ]
+                    , Css.disabled [ Css.opacity (Css.num 0.4), Tw.cursor_default, Tw.bg_color Tw.transparent ]
+                    ]
+                ]
+                [ iconHtml ]
+
+        ( line, look, content ) =
+            case picked of
+                Lines.DidNotRun number note ->
+                    ( number, Css.batch [ Tw.bg_color Tw.slate_500, Tw.px_2 ], [ text note ] )
+
+                Lines.Runs number ->
+                    let
+                        steps =
+                            Lines.at number stepsState.lineRuns
+
+                        count =
+                            List.length steps
+
+                        label =
+                            if count == 1 then
+                                "runs once"
+
+                            else if List.member position steps then
+                                "time " ++ String.fromInt (List.length (List.filter (\step -> step <= position) steps)) ++ " of " ++ String.fromInt count
+
+                            else
+                                "runs " ++ String.fromInt count ++ " times"
+                    in
+                    if steps == [ position ] then
+                        -- there's no other time to go to
+                        ( number, Css.batch [ Tw.bg_color Tw.cyan_700, Tw.px_2 ], [ text label ] )
+
+                    else
+                        ( number
+                        , Tw.bg_color Tw.cyan_700
+                        , [ timeButton "The time before" (Lines.previousFrom position steps) (Icons.chevronLeft 12)
+                          , span [ css [ Tw.tabular_nums ] ] [ text label ]
+                          , timeButton "The next time" (Lines.nextFrom position steps) (Icons.chevronRight 12)
+                          ]
+                        )
+
+        code =
+            String.lines stepsState.sourceCode |> List.drop (line - 1) |> List.head |> Maybe.withDefault ""
+
+        -- a crash's label comes right after the code, so this one goes after it
+        crashLabel =
+            crashMarks
+                |> List.filter (\mark -> mark.line == line)
+                |> List.map (\mark -> String.length mark.label + 4)
+                |> List.maximum
+                |> Maybe.withDefault 0
+
+        afterCode =
+            "var(--code-pad) + var(--gutter-w) + var(--gutter-pad) + "
+                ++ String.fromInt (columns code + 3 + crashLabel)
+                ++ "ch - "
+                ++ String.fromFloat stepsState.scroll.left
+                ++ "px"
+    in
+    div
+        [ class "code-style"
+        , css
+            [ Css.position Css.absolute
+            , Css.zIndex (Css.int 3)
+            , Css.property "top" ("calc(var(--code-pad) + " ++ String.fromInt (line - 1) ++ " * var(--code-line-height) - " ++ String.fromFloat stepsState.scroll.top ++ "px)")
+            , Tw.inset_x_0
+            , Css.property "height" "var(--code-line-height)"
+            , Tw.flex
+            , Tw.items_center
+            , Tw.pointer_events_none
+            , Tw.pr_5
+            ]
+        ]
+        [ -- it puts the label after the code, and shrinks so that the label of a long line stays in sight
+          div [ css [ Css.property "flex" ("0 1 max(0px, " ++ afterCode ++ ")") ] ] []
+        , div
+            [ attribute "role" "status"
+            , css
+                [ look
+                , Tw.pointer_events_auto
+                , Tw.inline_flex
+                , Tw.items_center
+                , Tw.shrink_0
+                , Css.height (Css.rem 1.125)
+                , Css.property "font" ("600 0.6875rem/1.125rem " ++ Styles.sansFontStack)
+                , Tw.rounded_full
+                , Tw.whitespace_nowrap
+                , Tw.text_color Tw.white
+                ]
+            ]
+            content
         ]
 
 
@@ -450,7 +617,19 @@ stepControls stepsState =
                     div [ css [ Styles.muted, Tw.whitespace_nowrap ] ] [ text "Press Visualize to record steps" ]
                 ]
 
+        -- the steps the line that was clicked runs at
+        ticks =
+            case ( stepsState.mode, stepsState.pickedLine ) of
+                ( View, Just (Lines.Runs line) ) ->
+                    Html.Lazy.lazy2 sliderTicks total (Lines.at line stepsState.lineRuns) |> Html.Styled.fromUnstyled
+
+                _ ->
+                    text ""
+
         slider style =
+            div [ css [ Tw.relative, Tw.min_w_0, style ] ] [ ticks, sliderInput ]
+
+        sliderInput =
             input
                 [ type_ "range"
                 , Html.Styled.Attributes.min "1"
@@ -459,7 +638,7 @@ stepControls stepsState =
                 , onInput (String.toInt >> Maybe.withDefault 1 >> SliderChange)
                 , disabled (not hasSteps)
                 , attribute "aria-label" "Execution step"
-                , css [ Tw.min_w_0, style ]
+                , css [ Tw.block, Tw.relative, Tw.w_full, Tw.min_w_0 ]
                 ]
                 []
     in
@@ -472,6 +651,28 @@ stepControls stepsState =
         , p [ css [ Tw.text_color Tw.slate_400, Css.fontSize (Css.px 11) ] ]
             [ text "Your code is sent to our server for execution and cached to improve performance. We don't share it." ]
         ]
+
+
+{-| A tick on the slider for each of the steps, where the middle of the 40px wide gopher is at that step.
+They're behind the slider, whose track lets them show through.
+-}
+sliderTicks : Int -> List Int -> UnSytyled.Html msg
+sliderTicks total steps =
+    let
+        tick step =
+            UnSytyled.div
+                [ Html.Attributes.style "position" "absolute"
+                , Html.Attributes.style "top" "14px"
+                , Html.Attributes.style "height" "12px"
+                , Html.Attributes.style "width" "2px"
+                , Html.Attributes.style "margin-left" "-1px"
+                , Html.Attributes.style "background" "#0891b2"
+                , Html.Attributes.style "left"
+                    ("calc(20px + (100% - 40px) * " ++ String.fromFloat (toFloat (step - 1) / toFloat (Basics.max 1 (total - 1))) ++ ")")
+                ]
+                []
+    in
+    UnSytyled.div [ Html.Attributes.attribute "aria-hidden" "true" ] (List.map tick steps)
 
 
 {-| How many goroutines the timeline shows at first.
@@ -563,7 +764,7 @@ timelineView stepsState total buttons slider =
             ]
             (div [ css [ Bp.sm [ sticky, Css.property "align-self" "stretch", Tw.flex, Tw.items_center ] ] ] [ buttons ]
                 :: div [ css [ sticky, Css.property "padding" ("0 " ++ sliderInset) ] ]
-                    [ slider (Css.batch [ Tw.block, Tw.w_full ]) ]
+                    [ slider Tw.w_full ]
                 :: List.concatMap rowView shown
             )
         , div [ css [ Tw.flex, Tw.flex_wrap, Tw.items_center, Tw.gap_x_4, Tw.gap_y_1, Tw.py_1_dot_5, Styles.muted ] ]

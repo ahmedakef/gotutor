@@ -1,12 +1,14 @@
 module Steps.Steps exposing (..)
 
 import Browser.Dom
+import Dict
 import Helpers.Common as Common
 import Helpers.Http as HttpHelper
 import Http
 import Json.Encode
 import Steps.Decoder exposing (..)
 import Steps.DefaultProgram as DefaultProgram
+import Steps.Lines as Lines
 import Steps.Timeline as Timeline
 import Task
 
@@ -46,7 +48,7 @@ defaultProgram =
 -}
 initialState : Mode -> String -> StepsState
 initialState mode sourceCode =
-    StepsState mode emptyExecutionResponse 0 sourceCode Nothing (Scroll 0 0) Nothing Nothing Nothing { showOnlyExportedFields = True, showMemoryAddresses = False } Nothing [] False
+    StepsState mode emptyExecutionResponse 0 sourceCode Nothing (Scroll 0 0) Nothing Nothing Nothing { showOnlyExportedFields = True, showMemoryAddresses = False } Nothing [] False Dict.empty Nothing
 
 
 {-| Whether two programs are the same, ignoring the whitespace around them and line endings.
@@ -82,6 +84,8 @@ type alias StepsState =
     , pointing : Maybe Pointing -- the pointer under the mouse
     , timeline : List Timeline.Row -- of executionResponse's steps, see withResponse
     , showAllGoroutines : Bool -- whether the timeline shows every goroutine, not only the first few
+    , lineRuns : Lines.Runs -- the steps each line runs at, see withResponse
+    , pickedLine : Maybe Lines.Picked -- the line the user clicked
     }
 
 
@@ -162,6 +166,7 @@ type Msg
     | PointAt String (List String)
     | StopPointing
     | ShowAllGoroutines Bool
+    | LineClicked Int
     | GotArrow String (Result Browser.Dom.Error Arrow)
 
 
@@ -280,11 +285,17 @@ shareUrl id =
     "https://gotutor.dev/?id=" ++ id
 
 
-{-| The state with a new trace. The timeline is made here, once per trace: it goes over all the steps.
+{-| The state with a new trace. What goes over all the steps is made here, once per trace.
 -}
 withResponse : ExecutionResponse -> StepsState -> StepsState
 withResponse response stepsState =
-    { stepsState | executionResponse = response, timeline = Timeline.rows response.steps, showAllGoroutines = False }
+    { stepsState
+        | executionResponse = response
+        , timeline = Timeline.rows response.steps
+        , showAllGoroutines = False
+        , lineRuns = Lines.runs response.steps
+        , pickedLine = Nothing
+    }
 
 
 goToPosition : StepsState -> Int -> ( State, Cmd Msg )
@@ -309,6 +320,37 @@ goToPosition stepsState position =
                     Cmd.none
     in
     ( Success newState, scrollCmd )
+
+
+{-| Goes to the next step the line runs at, or from the last one back to the first. A line without
+anything to run undoes the last click.
+-}
+clickLine : StepsState -> Int -> ( State, Cmd Msg )
+clickLine stepsState line =
+    let
+        steps =
+            Lines.at line stepsState.lineRuns
+
+        newState =
+            { stepsState
+                | pickedLine =
+                    Lines.pick
+                        { runs = stepsState.lineRuns
+                        , sourceCode = stepsState.sourceCode
+                        , isCut = stepsState.executionResponse.stopReason /= Nothing
+                        }
+                        line
+            }
+    in
+    case ( Lines.nextFrom stepsState.position steps, steps ) of
+        ( Just step, _ ) ->
+            goToPosition newState step
+
+        ( Nothing, first :: _ ) ->
+            goToPosition newState first
+
+        ( Nothing, [] ) ->
+            ( Success newState, Cmd.none )
 
 
 scrollToLineIfNeeded : Int -> Int -> Cmd Msg
@@ -542,6 +584,13 @@ update msg state env =
 
                 PointAt from to ->
                     ( Success { successState | pointing = Just { from = from, arrow = Nothing } }, measureArrow from to )
+
+                LineClicked line ->
+                    if successState.mode == View then
+                        clickLine successState line
+
+                    else
+                        ( state, Cmd.none )
 
                 ShowAllGoroutines showAll ->
                     ( Success { successState | showAllGoroutines = showAll }, Cmd.none )
