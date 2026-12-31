@@ -12,6 +12,7 @@ import Html.Styled.Events exposing (..)
 import Html.Styled.Keyed as Keyed
 import Icons
 import Json.Decode as Json
+import Steps.Channel as Channel
 import Steps.Crash as Crash exposing (Crash)
 import Steps.Decoder exposing (..)
 import Steps.Pointers as Pointers exposing (Pointee(..))
@@ -527,6 +528,15 @@ statePane state =
         vars =
             { config = state.config
             , targets = Pointers.targets state.packageVars goroutines
+            , goroutines = goroutines
+            , sourceLines =
+                -- in the other modes the code may not be what the steps are from anymore
+                if state.mode == View then
+                    String.lines state.sourceCode
+
+                else
+                    []
+            , atFunctionStart = False
             , pointingAt = state.pointing |> Maybe.andThen .arrow |> Maybe.map .to
             , scope = ""
             }
@@ -572,6 +582,9 @@ statePane state =
 type alias VarsContext =
     { config : Config
     , targets : Pointers.Targets
+    , goroutines : List GoroutinesData
+    , sourceLines : List String
+    , atFunctionStart : Bool -- see frameView
     , pointingAt : Maybe String -- the id of the row the arrow of the pointer under the mouse ends at
     , scope : String -- the frame the variables are in, see Pointers.frameScope
     }
@@ -972,6 +985,16 @@ frameView ctx frame =
                 |> List.reverse
                 |> List.head
                 |> Maybe.withDefault frame.file
+
+        -- a closure's variables from outside aren't loaded yet on its first line, so they look nil
+        atFunctionStart =
+            List.drop (frame.line - 1) ctx.sourceLines
+                |> List.head
+                |> Maybe.map (String.contains "func")
+                |> Maybe.withDefault True
+
+        varsCtx =
+            { ctx | atFunctionStart = atFunctionStart }
     in
     div
         [ css
@@ -992,8 +1015,8 @@ frameView ctx frame =
             , span [ css [ Styles.chip, Tw.shrink_0, Tw.bg_color Tw.white, Tw.border, Tw.border_color Tw.slate_200 ] ]
                 [ text <| fileName ++ ":" ++ String.fromInt frame.line ]
             ]
-        , varsView ctx "arguments" frame.arguments
-        , varsView ctx "locals" frame.locals
+        , varsView varsCtx "arguments" frame.arguments
+        , varsView varsCtx "locals" frame.locals
         ]
 
 
@@ -1091,8 +1114,15 @@ varView ctx rowKey path v =
                     else
                         Maybe.map f path
 
+                channel =
+                    Channel.fromVariable v
+
                 children =
-                    if pointee == Just Nil then
+                    if Channel.isChannel v then
+                        -- the runtime's own fields, channelView shows what they mean
+                        []
+
+                    else if pointee == Just Nil then
                         -- Delve shows the zero value nil points to, but there's nothing there
                         []
 
@@ -1118,12 +1148,7 @@ varView ctx rowKey path v =
                                         VariableI vI ->
                                             -- only show exported fields, if asked to; what a pointer
                                             -- points to has no name, it isn't a field
-                                            not config.showOnlyExportedFields
-                                                || Pointers.isPointer v
-                                                || (String.uncons vI.name
-                                                        |> Maybe.map (\( firstChar, _ ) -> Char.isUpper firstChar)
-                                                        |> Maybe.withDefault False
-                                                   )
+                                            Pointers.isPointer v || isShownField config vI.name
                                 )
                             |> List.map (\((VariableI vI) as child) -> ( childPath (\p -> Pointers.fieldPath p vI.name), child ))
 
@@ -1218,7 +1243,226 @@ varView ctx rowKey path v =
                         ul [ css [ Tw.list_none, Tw.p_0, Tw.ml_1, Tw.pl_3, Tw.border_l, Tw.border_color Tw.slate_200 ] ]
                             (List.indexedMap (\i ( childPath_, child ) -> varView ctx (rowKey ++ "-" ++ String.fromInt i) childPath_ child) children)
                     ]
+                , case channel of
+                    Just c ->
+                        if c == Channel.NilChannel && ctx.atFunctionStart then
+                            text ""
+
+                        else
+                            channelView ctx v c
+
+                    Nothing ->
+                        text ""
                 ]
+
+
+{-| What's in a channel, how full it is, and the goroutines that wait on it.
+-}
+channelView : VarsContext -> Variable -> Channel.Channel -> Html Msg
+channelView ctx variable channel =
+    let
+        status =
+            Channel.status channel
+
+        box attributes content =
+            span
+                (css
+                    [ Tw.inline_block
+                    , Tw.px_1_dot_5
+                    , Tw.border
+                    , Tw.border_color Tw.slate_400
+                    , Tw.bg_color Tw.white
+                    , Tw.whitespace_nowrap
+                    , Css.minWidth (Css.rem 1.75)
+                    , Css.minHeight (Css.rem 1.375)
+                    , Css.marginLeft (Css.px -1) -- boxes next to each other share a border
+                    , Css.marginTop (Css.px -1)
+                    ]
+                    :: attributes
+                )
+                content
+
+        slotView index slot =
+            case slot of
+                Channel.Value (Just value) ->
+                    box
+                        (if index == 0 then
+                            [ title "The next value to be received" ]
+
+                         else
+                            []
+                        )
+                        [ valueInShort ctx value ]
+
+                Channel.Value Nothing ->
+                    box [ title "This value isn't recorded" ] [ text "?" ]
+
+                Channel.Empty ->
+                    box [] []
+
+                Channel.More ->
+                    box [ title "The rest of the buffer" ] [ text "…" ]
+
+        waiterView waiter =
+            p
+                (css [ Tw.text_color Tw.orange_800, Tw.cursor_default ]
+                    :: (case waiter.line of
+                            Just line ->
+                                [ onMouseEnter (Highlight line), onMouseLeave (Unhighlight line) ]
+
+                            Nothing ->
+                                []
+                       )
+                )
+                (text
+                    ("⏸ "
+                        ++ waiter.names
+                        ++ (if waiter.count == 1 then
+                                " waits"
+
+                            else
+                                " wait"
+                           )
+                        ++ (if waiter.sends then
+                                " to send"
+
+                            else
+                                " to receive"
+                           )
+                    )
+                    :: (case waiter.value of
+                            Just (Ok value) ->
+                                [ text " ", valueInShort ctx value ]
+
+                            Just (Err literal) ->
+                                [ text (" " ++ literal) ]
+
+                            Nothing ->
+                                []
+                       )
+                )
+    in
+    div [ css [ Tw.pl_4, Tw.pb_1 ] ]
+        (div [ css [ Tw.flex, Tw.flex_wrap, Tw.items_center, Tw.gap_x_2 ] ]
+            [ case Channel.slots channel of
+                [] ->
+                    text ""
+
+                slots ->
+                    div [ css [ Tw.flex, Tw.flex_wrap, Tw.min_w_0, Css.paddingLeft (Css.px 1), Css.paddingTop (Css.px 1) ] ]
+                        (List.indexedMap slotView slots)
+            , span [ title status.explanation, css [ Tw.text_color Tw.slate_500, Tw.cursor_default ] ] [ text status.short ]
+            ]
+            :: List.map waiterView (Channel.waiters ctx.sourceLines ctx.goroutines variable)
+        )
+
+
+{-| A value in a few characters, e.g. "fold", 42, → alice, or Job{ID: 1, …}.
+-}
+valueInShort : VarsContext -> Variable -> Html msg
+valueInShort ctx ((VariableI var) as v) =
+    let
+        typeName =
+            String.replace "main." "" var.type_
+
+        colored =
+            span [ css [ valueColor var.type_ ] ]
+    in
+    case Pointers.pointee ctx.targets v of
+        Just Nil ->
+            text "nil"
+
+        Just (Named target) ->
+            span [ css [ Tw.text_color Tw.cyan_700 ] ] [ text ("→ " ++ target.path) ]
+
+        Just Unnamed ->
+            text typeName
+
+        Nothing ->
+            if var.kind == stringKind && not var.onlyAddr then
+                let
+                    oneLine =
+                        String.replace "\n" "\\n" var.value
+                in
+                span [ title var.value, css [ Css.color Styles.stringColor ] ]
+                    [ text
+                        (quotedString
+                            (if String.length oneLine > 24 then
+                                String.left 23 oneLine ++ "…"
+
+                             else
+                                oneLine
+                            )
+                        )
+                    ]
+
+            else if var.kind == interfaceKind then
+                case var.children of
+                    [ (VariableI inner) as value ] ->
+                        if inner.type_ == "void" then
+                            text "nil"
+
+                        else
+                            valueInShort ctx value
+
+                    _ ->
+                        text typeName
+
+            else if var.kind == structKind && not (List.isEmpty var.children) then
+                let
+                    shown =
+                        List.filter (\(VariableI field) -> isShownField ctx.config field.name) var.children
+
+                    fieldView (VariableI field) =
+                        [ text (field.name ++ ": "), valueInShort ctx (VariableI field) ]
+
+                    more =
+                        if List.length var.children > List.length (List.take 2 shown) then
+                            [ [ text "…" ] ]
+
+                        else
+                            []
+                in
+                span []
+                    (text (typeName ++ "{")
+                        :: List.concat (List.intersperse [ text ", " ] (List.map fieldView (List.take 2 shown) ++ more))
+                        ++ [ text "}" ]
+                    )
+
+            else if String.isEmpty var.value then
+                -- only its type is recorded, e.g. of a struct in a channel
+                text typeName
+
+            else
+                colored [ text var.value ]
+
+
+{-| Kinds of variables, from Go's reflect.Kind
+-}
+interfaceKind : Int
+interfaceKind =
+    20
+
+
+stringKind : Int
+stringKind =
+    24
+
+
+structKind : Int
+structKind =
+    25
+
+
+{-| Whether to show a struct's field: only exported ones, if asked to.
+-}
+isShownField : Config -> String -> Bool
+isShownField config name =
+    not config.showOnlyExportedFields
+        || (String.uncons name
+                |> Maybe.map (\( firstChar, _ ) -> Char.isUpper firstChar)
+                |> Maybe.withDefault False
+           )
 
 
 valueColor : String -> Css.Style

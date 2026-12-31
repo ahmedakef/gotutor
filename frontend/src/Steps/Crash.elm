@@ -383,7 +383,7 @@ deadlock globals goroutines traces =
 
         detail ( w, ids ) =
             { text =
-                names ids
+                Waiting.names ids
                     ++ (if List.length ids == 1 then
                             " waits"
 
@@ -413,7 +413,7 @@ deadlock globals goroutines traces =
                     (\line ->
                         { line = line
                         , label =
-                            names ids
+                            Waiting.names ids
                                 ++ (if List.length ids == 1 then
                                         " waits here"
 
@@ -433,32 +433,6 @@ deadlock globals goroutines traces =
     , details = groupBy wait traces |> List.map (Tuple.mapSecond (List.map .id) >> detail)
     , marks = groupBy .line traces |> List.filterMap (Tuple.mapSecond (List.map .id) >> mark)
     }
-
-
-{-| E.g. "main", "#6 and #7", or "8 goroutines"
--}
-names : List Int -> String
-names ids =
-    let
-        name id =
-            if id == 1 then
-                "main"
-
-            else
-                "#" ++ String.fromInt id
-    in
-    case ids of
-        [ a ] ->
-            name a
-
-        [ a, b ] ->
-            name a ++ " and " ++ name b
-
-        [ a, b, c ] ->
-            name a ++ ", " ++ name b ++ " and " ++ name c
-
-        _ ->
-            String.fromInt (List.length ids) ++ " goroutines"
 
 
 
